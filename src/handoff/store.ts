@@ -417,7 +417,8 @@ export class AdmissionStore {
     return this.transaction(() => {
       this.db.prepare("UPDATE deferred_followups SET status='expired' WHERE status='pending' AND expires<=?").run(now);
       const expired = this.db.prepare(`SELECT r.id FROM deferred_followups f JOIN requests r ON r.id=f.request
-        WHERE r.project=? AND r.blocked IS NULL AND f.status='queued' AND f.expires<=?
+        JOIN submissions s ON s.request=r.id
+        WHERE r.project=? AND r.blocked IS NULL AND f.status='queued' AND f.expires<=? AND s.status IN ('pending','scheduled')
         AND NOT EXISTS(SELECT 1 FROM executions e WHERE e.request=r.id)`).all(project, now) as { id: string }[];
       for (const { id } of expired) this.refuseDeferredRequest(id, 'expired');
       const due = this.db.prepare(`SELECT f.* FROM deferred_followups f JOIN conversations c ON c.id=f.conversation
@@ -970,6 +971,8 @@ export class AdmissionStore {
       const selected = this.db.prepare('SELECT id FROM requests WHERE execution=?').get(execution) as { id: string } | undefined;
       const request = selected && this.request(selected.id);
       if (!request || request.project !== project || ownerKey(request.message) !== ownerKey(message) || request.message.chatType !== 'p2p') throw new Error('No owned private request');
+      const unstarted = unstartedReservation(request);
+      if (unstarted && unstarted.kind !== 'withdrawn') throw new Error('Request already has a terminal unstarted disposition');
       const previous = this.db.prepare('SELECT * FROM withdrawals WHERE origin=? OR request=?').all(origin, request.id) as WithdrawalRecord[];
       if (previous.length) {
         if (previous.length !== 1 || previous[0]!.request !== request.id || previous[0]!.actor !== ownerKey(message)) throw new Error('Withdrawal identity changed');

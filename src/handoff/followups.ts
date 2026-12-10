@@ -58,14 +58,18 @@ export class OwnerFollowups {
   };
 
   private detail(job: DeferredFollowup): string {
-    const label = { pending: '等待触发', cancelled: '已撤销', expired: '已过期', stale: '原任务或授权已变化', queued: '已交给任务队列' }[job.status];
-    const task = job.request && this.admission.store.request(job.request)?.execution;
+    const { store } = this.admission;
+    const request = job.request && store.request(job.request);
+    const task = request ? request.execution : undefined;
+    const queued = request && job.status === 'queued' && !request.blocked && store.submission(request.id)?.status !== 'blocked';
+    const label = { pending: '等待触发', cancelled: '已撤销', expired: '已过期', stale: '原任务或授权已变化',
+      queued: queued ? '已交给任务队列' : '任务未启动，请查看详情' }[job.status];
     return [
       label + ' · ' + new Date(job.due).toISOString(),
       '续接编号 · ' + job.id,
       '原任务 · ' + job.anchor,
       ...(task ? ['/task ' + task] : []),
-      ...(task && job.status === 'queued' && !this.admission.store.execution(task) ? ['/withdraw ' + task + ' 可撤回尚未取得执行授权的任务。'] : []),
+      ...(task && queued && !store.execution(task) ? ['/withdraw ' + task + ' 可撤回尚未取得执行授权的任务。'] : []),
     ].join('\n');
   }
 }

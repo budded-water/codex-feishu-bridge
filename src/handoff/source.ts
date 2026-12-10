@@ -104,7 +104,9 @@ export class SourceOutbox {
     const submission = this.gateway.store.submission(request.id);
     const unstarted = unstartedReservation(request);
     if (unstarted) return unstarted;
-    if (request.blocked || submission?.status === 'blocked') return { kind: 'blocked' };
+    if (request.blocked || submission?.status === 'blocked') {
+      return unstartedReservation(this.gateway.store.request(request.id)) ?? { kind: 'blocked' };
+    }
     if (!submission) throw new Error('Assignment has no submission intent');
     try {
       const outcome = await this.confirm({ request: request.id, event: submission.event, attempts: submission.attempts });

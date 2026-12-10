@@ -9,7 +9,8 @@ import { randomUUID } from 'node:crypto';
 import { crc32 } from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import type { Config } from '../src/config.js';
-import { PilotAdmission, type PilotScope } from '../src/handoff/gateway.js';
+import { PilotAdmission, REQUEST_EVENT, type PilotScope } from '../src/handoff/gateway.js';
+import { AutoloopSource, SourceOutbox } from '../src/handoff/source.js';
 import { NativeExecutions, type ManagedCodex } from '../src/handoff/native.js';
 import { PilotInteractions } from '../src/handoff/interactions.js';
 import { ownerKey, type DeliveryOptions, type ContextPort } from '../src/types.js';
@@ -3619,13 +3620,53 @@ test('wakeup expires an unclaimed request and releases the next due booking', as
   const next = h.actor('/follow-up 16 ' + first.request.execution + ' Later clock request');
   h.interactions.receive(next);
   t.mock.timers.tick(16 * 60_000);
-  assert.deepEqual(h.interactions.followupTick(), { released: true });
+  const source = new AutoloopSource('http://127.0.0.1', 'fixture');
+  source.inspect = async () => { throw new Error('An expired assignment should stop before consulting Hub'); };
+  const outbox = new SourceOutbox(h.admission, source);
+  const submission = h.admission.store.submission.bind(h.admission.store);
+  const interrupted = t.mock.method(h.admission.store, 'submission', (id: string) => {
+    interrupted.mock.restore();
+    assert.deepEqual(h.interactions.followupTick(), { released: true });
+    return submission(id);
+  });
+  assert.deepEqual(await outbox.claimContext(2, h.admission.directory, {
+    events: [{ id: expired.id, type: REQUEST_EVENT, subject: expired.id, source: h.admission.scope.source }],
+    answers: [], timers: [],
+  }), { kind: 'expired' });
   assert.equal(h.admission.store.submission(expired.id)?.status, 'blocked');
   assert.equal(h.admission.store.submission(expired.id)?.event, 1234);
   assert.deepEqual(h.admission.store.reserve(expired.id, 2), { kind: 'expired' });
   assert.equal(h.admission.store.execution(expired.execution), undefined);
-  assert.equal(h.admission.store.requestForMessage(next)?.input, 'Later clock request');
+  const nextRequest = h.admission.store.requestForMessage(next)!;
+  assert.equal(nextRequest.input, 'Later clock request');
   assert.equal(h.admission.store.drainStatus().queued, 1);
+  const queue = h.actor('/queue');
+  assert.equal(h.interactions.receive(queue).status, 'queue');
+  assert.equal(h.interactions.receive(h.actor('/withdraw ' + expired.execution)).status, 'rejected');
   await drain(h);
+  const summary = h.sent.find(row => row.options?.replyTo === queue.id)?.text ?? '';
+  assert.ok(summary.includes(nextRequest.execution) && !summary.includes(expired.execution));
   assert.ok(h.sent.some(row => row.options?.replyTo === booking.id && row.text.includes('可执行时间窗口已结束')));
+});
+
+test('expiry preserves the existing reason when Hub routing already refused a booking', async t => {
+  const h = setup(t, undefined, undefined, [], {}, true);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const first = await h.launch();
+  h.codex.complete(first.thread, first.turn);
+  await first.running;
+  const booking = h.actor('/follow-up 1 ' + first.request.execution + ' Existing source refusal');
+  h.interactions.receive(booking);
+  t.mock.timers.tick(60_000);
+  h.interactions.followupTick();
+  const refused = h.admission.store.requestForMessage(booking)!;
+  h.admission.store.rememberEvent(refused.id, 1234);
+  h.admission.store.routed(refused.id, false);
+  t.mock.timers.tick(16 * 60_000);
+  assert.deepEqual(h.interactions.followupTick(), { released: false });
+  assert.equal(h.admission.store.submission(refused.id)?.problem, 'source_not_routed');
+  assert.equal(h.admission.store.execution(refused.execution), undefined);
+  h.interactions.receive(h.actor('/follow-ups'));
+  await drain(h);
+  assert.ok(h.sent.some(row => row.text.includes('任务未启动，请查看详情') && row.text.includes(refused.execution)));
 });
