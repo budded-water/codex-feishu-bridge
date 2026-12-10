@@ -323,3 +323,24 @@ test('explicit native permissions remain on both bounded-repair generations', as
   }
   writeFileSync(join(h.project, 'page.txt'), 'fixed'); second.codex.complete(second.thread, second.turn); await task.running;
 });
+
+test('a stop committed on another connection during repair thread preparation prevents dispatch', async t => {
+  const h = setup(t);
+  const request = ManagedFake.prototype.request;
+  let preparing = false;
+  let release = () => {};
+  const prepared = new Promise<void>(resolve => { release = resolve; });
+  t.mock.method(ManagedFake.prototype, 'request', async function (this: ManagedFake, method: string, params: unknown) {
+    if (method === 'thread/start') { preparing = true; await prepared; }
+    return request.call(this, method, params);
+  });
+  const task = await h.start();
+  const other = new PilotAdmission(h.config.stateDirectory, h.scope, 'workspace');
+  try {
+    await until(() => preparing);
+    other.store.repairs.stop(task.request.execution);
+  } finally { other.close(); release(); }
+  await task.running;
+  assert.equal(h.codexes.flatMap(codex => codex.calls).filter(call => call.method === 'turn/start').length, 0);
+  assert.equal(h.admission.store.repairs.get(task.request.execution)?.status, 'stopped');
+});

@@ -27,7 +27,7 @@ Owner-private delivery checkpoints retain one evidence reference per completed e
 
 The deployed Worker adapter lives at [integrations/autoloop/bridge-native/agent.ts](../integrations/autoloop/bridge-native/agent.ts) and is installed as `plugins/bridge-native/agent.ts` under the Autoloop home. The integration verifiers use that same source and the [tracked upstream pin](../experiments/autoloop/source.json).
 
-The opt-in deferred follow-up flow binds an owner instruction to a sealed ordinary task and an expiry window in admission state. Auto Loop cron calls the gateway over its existing local management socket. The gateway commits the due request and its source intent in the same SQLite transaction. The Worker verifies the original conversation before reservation and revalidates its guarded permit at native turn submission. Live transport projections that lose their verifying owner can be retired without blocking later messages in the same chat. [Deferred follow-ups](deferred-followups.md)
+The opt-in deferred follow-up flow binds an owner instruction to a sealed ordinary task and an expiry window in admission state. Auto Loop cron calls the gateway over its existing local management socket. The gateway commits the due request and its source intent in the same SQLite transaction. The Worker verifies the original conversation before reservation and revalidates its guarded permit at native turn submission. Transport holds unverified live projections outside the chat delivery order until sealed evidence confirms them. Confirmed durable receipts keep their original delivery identifier. [Deferred follow-ups](deferred-followups.md)
 
 ## Goal and boundary
 

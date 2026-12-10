@@ -33,7 +33,7 @@ export class HandoffTransport {
       if (!source || !source.live) return true;
       const status = gateway.store.execution(source.execution)?.status;
       if (status === 'unknown' || (status !== 'active' && this.state.projectedFinal(source.execution))) {
-        this.state.abandonLiveDelivery(delivery.id);
+        this.state.holdLiveDelivery(delivery.id);
         return false;
       }
       try { return await native.deliveryReady(source.execution, delivery.id); }

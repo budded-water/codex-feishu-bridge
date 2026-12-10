@@ -101,18 +101,23 @@ test('rollback treats empty additive tables as compatible with an older staged b
   const original = readFileSync(join(h.plan.legacyDirectory, 'bridge.db'));
   await stageHandoff(h.plan);
 
-  const db = new DatabaseSync(join(h.plan.pilotDirectory, 'handoff.db'));
-  db.exec('DROP TABLE delivery_checkpoints; DROP TABLE inbound_attachments');
-  const oldTables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name!='maintenance' ORDER BY name").all() as { name: string }[];
   const canonical = (value: unknown) => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
     ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
-  const oldFacts = oldTables.map(({ name }) => ({
-    name, rows: db.prepare('SELECT * FROM "' + name + '"').all().map(canonical).sort(),
-  }));
-  db.close();
+  const legacyFacts = (path: string, remove: string) => {
+    const db = new DatabaseSync(join(h.plan.pilotDirectory, path));
+    try {
+      db.exec(remove);
+      const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name!='maintenance' ORDER BY name").all() as { name: string }[];
+      const oldFacts = tables.map(({ name }) => ({
+        name, rows: db.prepare('SELECT * FROM "' + name + '"').all().map(canonical).sort(),
+      }));
+      return createHash('sha256').update(canonical(oldFacts)).digest('hex');
+    } finally { db.close(); }
+  };
   const bundle = join(h.plan.bundleDirectory, 'handoff-bundle.json');
   const metadata = JSON.parse(readFileSync(bundle, 'utf8'));
-  metadata.pilotFacts = createHash('sha256').update(canonical(oldFacts)).digest('hex');
+  metadata.pilotFacts = legacyFacts('handoff.db', 'DROP TABLE delivery_checkpoints; DROP TABLE inbound_attachments; DROP TABLE deferred_followups');
+  metadata.transportFacts = legacyFacts('transport/bridge.db', 'DROP TABLE held_live_deliveries');
   writeFileSync(bundle, JSON.stringify(metadata));
 
   assert.equal((await rollbackHandoff(h.plan)).window, 'before-traffic');

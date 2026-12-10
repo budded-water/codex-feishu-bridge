@@ -3417,7 +3417,7 @@ test('native dispatch observes authority lost during thread preparation', async 
   assert.equal(h.codex.calls.filter(call => call.method === 'turn/start').length, 0);
 });
 
-test('an orphaned live receipt releases the private chat FIFO and retains its projection identity', async t => {
+test('an unverified live receipt releases the chat FIFO and can be delivered once sealed', async t => {
   const h = setup(t);
   const admission = h.interactions.receive(h.actor('Start the task'));
   assert.ok('request' in admission);
@@ -3439,9 +3439,13 @@ test('an orphaned live receipt releases the private chat FIFO and retains its pr
   await h.restart(true);
   const reopened = h.interactions.transport.state;
   assert.equal(reopened.projectedDelivery(receipt.id)?.execution, admission.request.execution);
-  reopened.projectNativeMessages(admission.request, { ...projection, sealed: true, checkpoint: 'later-confirmed-projection' });
+  const confirmed = { ...projection, sealed: true, checkpoint: 'later-confirmed-projection' };
+  reopened.projectNativeMessages(admission.request, confirmed);
   await h.interactions.transport.flush();
-  assert.equal(h.sent.some(row => row.id === receipt.id), false);
+  reopened.projectNativeMessages(admission.request, confirmed);
+  await h.interactions.transport.flush();
+  assert.equal(h.sent.filter(row => row.id === receipt.id).length, 1);
+  assert.ok(h.sent.findIndex(row => row.id === receipt.id) > h.sent.findIndex(row => row.text === 'Later private notice'));
 });
 
 test('a reserved follow-up expires during native thread resume without starting a turn', async t => {
@@ -3465,5 +3469,58 @@ test('a reserved follow-up expires during native thread resume without starting 
   };
   const result = await h.native.run(grant.permit);
   assert.equal(result.outcome.status, 'interrupted');
+  assert.equal(h.codex.calls.filter(call => call.method === 'turn/start').length, 1);
+  await h.restart(true);
+  assert.equal(h.admission.store.ownerFollowups(booking, h.admission.project)[0]?.status, 'expired');
+  await drain(h);
+  assert.ok(h.sent.some(row => row.options?.replyTo === booking.id && row.text.includes('可执行时间窗口已结束')));
+});
+
+test('redelivering refused bookings after their admission conditions change cannot create tasks', async t => {
+  const h = setup(t, undefined, undefined, [], {}, true);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const first = await h.launch();
+  h.codex.complete(first.thread, first.turn);
+  await first.running;
+  const book = () => h.actor('/follow-up 1 ' + first.request.execution + ' Continue once');
+  const duringPause = book();
+  h.admission.store.maintenance.quiesce();
+  h.interactions.receive(duringPause);
+  h.admission.store.maintenance.resume();
+  const accepted = book();
+  h.interactions.receive(accepted);
+  const alreadyBooked = book();
+  h.interactions.receive(alreadyBooked);
+  const booking = h.admission.store.ownerFollowups(accepted, h.admission.project)[0]!;
+  h.interactions.receive(h.actor('/cancel-follow-up ' + booking.id));
+  await drain(h);
+
+  await h.restart(true);
+  for (const rejected of [duringPause, alreadyBooked]) {
+    h.interactions.receive(rejected);
+    assert.equal(h.sent.filter(row => row.options?.replyTo === rejected.id && row.text.includes('未登记续接')).length, 1);
+  }
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(h.interactions.followupTick(), { released: false });
+  assert.equal(h.admission.store.requests().length, 1);
+  assert.equal(h.admission.store.ownerFollowups(accepted, h.admission.project).length, 1);
+});
+
+test('a changed allowed tenant refuses deferred execution from the previous enrollment', async t => {
+  const h = setup(t, undefined, undefined, [], {}, true);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const first = await h.launch();
+  h.codex.complete(first.thread, first.turn);
+  await first.running;
+  const booking = h.actor('/follow-up 1 ' + first.request.execution + ' Continue once');
+  h.interactions.receive(booking);
+  assert.equal(h.admission.store.ownerFollowups(booking, h.admission.project)[0]?.status, 'pending');
+  await h.restart(true);
+  h.config.allowedTenant = 'changed-tenant';
+  assert.throws(() => new NativeExecutions(h.admission, h.config, () => h.codex), /Native configuration does not admit the pilot/);
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(h.interactions.followupTick(), { released: false });
+  assert.equal(h.admission.store.ownerFollowups(booking, h.admission.project)[0]?.status, 'stale');
+  assert.equal(h.admission.store.requests().length, 1);
   assert.equal(h.codex.calls.filter(call => call.method === 'turn/start').length, 1);
 });

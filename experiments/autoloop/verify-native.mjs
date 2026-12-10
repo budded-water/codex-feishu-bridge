@@ -158,7 +158,10 @@ try {
     assert.ok((await hubState()).runs.some(run => run.rule === 'followup-wakeup' && run.state === 'done'));
     assert.deepEqual(await manageRuntime(ownerRoot, 'followup-tick'), { released: false });
     assert.equal(admission.store.requests().length, 2);
-    assert.ok(deliveries.some(item => item.options?.replyTo === booking.id && item.options?.replyTo !== first.message.id));
+    await until('deferred final answer to the original booking', async () => {
+      await interactions.flush();
+      return deliveries.some(item => item.options?.replyTo === booking.id && item.text.includes('model text must never become scheduler instructions'));
+    });
     console.log('PASS: real Auto Loop cron ran the fixed command and resumed exactly one owner-deferred task after gateway restart');
   } else if (native) {
     let thread;

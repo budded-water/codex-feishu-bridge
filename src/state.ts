@@ -89,8 +89,8 @@ export class State {
         CREATE TABLE IF NOT EXISTS task_views (id TEXT PRIMARY KEY, execution TEXT NOT NULL, delivery TEXT NOT NULL UNIQUE, payload TEXT NOT NULL, message TEXT);
         CREATE TABLE IF NOT EXISTS projected_tasks (execution TEXT PRIMARY KEY, checkpoint TEXT, notified INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS projected_deliveries (id TEXT PRIMARY KEY, execution TEXT NOT NULL, live INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS abandoned_live_deliveries (
-          id TEXT PRIMARY KEY REFERENCES projected_deliveries(id), retired_at INTEGER NOT NULL
+        CREATE TABLE IF NOT EXISTS held_live_deliveries (
+          id TEXT PRIMARY KEY REFERENCES projected_deliveries(id), held_at INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS relayed_controls (origin TEXT PRIMARY KEY, message TEXT NOT NULL, target TEXT NOT NULL, status TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS review_cards (id TEXT PRIMARY KEY, delivery TEXT NOT NULL UNIQUE, payload TEXT NOT NULL, message TEXT);
@@ -137,7 +137,7 @@ export class State {
       running: count("SELECT COUNT(*) AS n FROM tasks WHERE status='running'"),
       unknown: count("SELECT COUNT(*) AS n FROM tasks WHERE status='unknown' AND NOT EXISTS(SELECT 1 FROM migration_reconciliations WHERE task=tasks.id)"),
       prompts: count("SELECT COUNT(*) AS n FROM approvals WHERE status='pending'"),
-      outbox: count('SELECT COUNT(*) AS n FROM outbox') + this.cardChanges(Date.now()).length + this.visualReviews.outstanding(),
+      outbox: count('SELECT COUNT(*) AS n FROM outbox WHERE NOT EXISTS (SELECT 1 FROM held_live_deliveries WHERE id=outbox.id)') + this.cardChanges(Date.now()).length + this.visualReviews.outstanding(),
       reactions: count('SELECT COUNT(*) AS n FROM feedback'),
       clarifications: count('SELECT COUNT(*) AS n FROM routing WHERE pending IS NOT NULL'),
     };
@@ -195,7 +195,10 @@ export class State {
       }
       for (const row of projection.messages) {
         if (!this.db.prepare('INSERT OR IGNORE INTO projected_deliveries VALUES (?,?,?)').run(row.id, request.execution, projection.sealed ? 0 : 1).changes) {
-          if (projection.sealed) this.db.prepare('UPDATE projected_deliveries SET live=0 WHERE id=?').run(row.id);
+          if (projection.sealed) {
+            this.db.prepare('UPDATE projected_deliveries SET live=0 WHERE id=?').run(row.id);
+            if (!row.prompt_id && !row.transient) this.db.prepare('DELETE FROM held_live_deliveries WHERE id=?').run(row.id);
+          }
           continue;
         }
         this.db.prepare(`INSERT INTO outbox(id,chat,body,reply_to,mentions,response_task,final,prompt_id,task,ordinary_answer)
@@ -363,12 +366,9 @@ export class State {
     return this.db.prepare('SELECT execution,live FROM projected_deliveries WHERE id=?').get(id) as { execution: string; live: number } | undefined;
   }
 
-  abandonLiveDelivery(id: string): void {
-    this.transaction(() => {
-      if (this.db.prepare(`INSERT OR IGNORE INTO abandoned_live_deliveries
-        SELECT p.id,? FROM projected_deliveries p JOIN outbox o ON o.id=p.id WHERE p.id=? AND p.live=1`)
-        .run(Date.now(), id).changes) this.db.prepare('DELETE FROM outbox WHERE id=?').run(id);
-    });
+  holdLiveDelivery(id: string): void {
+    this.db.prepare(`INSERT OR IGNORE INTO held_live_deliveries
+      SELECT p.id,? FROM projected_deliveries p JOIN outbox o ON o.id=p.id WHERE p.id=? AND p.live=1`).run(Date.now(), id);
   }
 
   beginRelayedControl(message: IncomingMessage, target: NativeControlTarget): { fresh: boolean; status: ControlDisposition } {
@@ -767,7 +767,9 @@ export class State {
       update_message AS updateMessage,approval_view AS approvalView,task_view AS taskView, review_card AS reviewCard, matter_card AS matterCard,
       visual_images AS visualImages, visual_expires AS visualExpires FROM outbox AS current WHERE next<=?
       AND (current.visual_images IS NOT NULL OR current.visual_expires IS NOT NULL)=?
+      AND NOT EXISTS (SELECT 1 FROM held_live_deliveries WHERE id=current.id)
       AND NOT EXISTS (SELECT 1 FROM outbox AS previous WHERE previous.chat=current.chat AND previous.sequence<current.sequence
+        AND NOT EXISTS (SELECT 1 FROM held_live_deliveries WHERE id=previous.id)
         AND ((previous.visual_images IS NULL AND previous.visual_expires IS NULL) OR (? AND previous.next<=?)))
       ORDER BY sequence LIMIT 20`).all(now, Number(visual), Number(visual), now) as unknown as (Omit<Delivery, 'approval' | 'taskView' | 'visualImages'> & { approval: string | null; taskView: string | null; visualImages: string | null })[];
     return rows.map(row => ({ ...row, approval: row.approval ? parseApproval(JSON.parse(row.approval)) : undefined,
@@ -777,6 +779,7 @@ export class State {
   }
 
   deliveryReady(id: string): boolean {
+    if (this.db.prepare('SELECT 1 FROM held_live_deliveries WHERE id=?').get(id)) return false;
     // Recheck each selected status just before HTTP; another chat may have
     // blocked delivery while this task finished. In-flight requests cannot be recalled.
     const now = Date.now();

@@ -14,7 +14,7 @@ export class OwnerFollowups {
   constructor(private admission: PilotAdmission, private config: Config, private native: NativeExecutions, private state: State) {}
 
   receive(message: IncomingMessage) {
-    if (!isMaintenanceOwner(this.admission.scope, this.config, message)) return { status: 'ignored' as const };
+    if (!this.authorized(message)) return { status: 'ignored' as const };
     const text = message.text.trim();
     const { store, project } = this.admission;
     const booking = schedule.exec(text), cancellation = cancel.exec(text);
@@ -42,7 +42,12 @@ export class OwnerFollowups {
 
   tick(): boolean {
     return Boolean(this.admission.store.releaseDueFollowup(this.admission.project, (message, execution) =>
-      isMaintenanceOwner(this.admission.scope, this.config, message) ? this.sealedEvidence(execution) : undefined));
+      this.authorized(message) ? this.sealedEvidence(execution) : undefined));
+  }
+
+  private authorized(message: IncomingMessage): boolean {
+    return (this.config.allowedTenant === null || this.config.allowedTenant === message.tenant) &&
+      isMaintenanceOwner(this.admission.scope, this.config, message);
   }
 
   private sealedEvidence = (execution: string): string | undefined => {
@@ -59,7 +64,8 @@ export class OwnerFollowups {
       label + ' · ' + new Date(job.due).toISOString(),
       '续接编号 · ' + job.id,
       '原任务 · ' + job.anchor,
-      ...(task ? ['/task ' + task, '未取得执行授权时可用 /withdraw ' + task + ' 撤回。'] : []),
+      ...(task ? ['/task ' + task] : []),
+      ...(task && job.status === 'queued' && !this.admission.store.execution(task) ? ['/withdraw ' + task + ' 可撤回尚未取得执行授权的任务。'] : []),
     ].join('\n');
   }
 }

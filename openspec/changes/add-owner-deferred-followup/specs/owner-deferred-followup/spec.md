@@ -14,6 +14,11 @@ The opt-in handoff gateway SHALL accept a plain-text `/follow-up <minutes> <task
 - **WHEN** the Feishu command is redelivered or multiple wakeups occur across a restart
 - **THEN** the retained delegation SHALL produce at most one admission, retaining the actual originating Feishu message and the exact native conversation
 
+#### Scenario: An admission refusal survives redelivery
+
+- **WHEN** a booking command is refused because admission is paused or a booking already exists
+- **THEN** the gateway SHALL retain the refusal by message identity and SHALL require a fresh owner message after the condition clears
+
 ### Requirement: Scheduler wakeup and bounded dispatch
 
 An Auto Loop cron rule SHALL invoke a fixed local maintenance operation with no user content. A due delegation SHALL enter the ordinary event/Worker path only if admission is open, the owner remains authorized, the canonical project has drained, and the exact anchor is current. The admitted task SHALL keep its deadline and anchor at Worker reservation. The Worker SHALL revalidate the active permit and deadline before submitting the native turn.
@@ -23,6 +28,7 @@ An Auto Loop cron rule SHALL invoke a fixed local maintenance operation with no 
 - **WHEN** the project is busy or admission is paused
 - **THEN** no follow-up SHALL be admitted during that wakeup
 - **AND** a stale, revoked or expired delegation SHALL never start a native turn
+- **AND** expiry during native preparation SHALL be retained in the booking status
 
 #### Scenario: Native approval required
 

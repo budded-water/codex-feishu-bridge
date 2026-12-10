@@ -368,8 +368,9 @@ export class AdmissionStore {
       const prior = this.db.prepare(`SELECT f.* FROM deferred_followups f JOIN conversations c ON c.id=f.conversation
         WHERE f.origin=? AND c.owner=? AND c.project=?`).get(origin, ownerKey(message), project) as DeferredFollowup | undefined;
       if (prior) return prior;
-      if (this.maintenance.paused || this.retained(message) || this.requestForMessage(message) ||
-        !Number.isInteger(minutes) || minutes < 1 || minutes > 1440 || !input.trim() || input.length > 30_000) return;
+      if (this.retained(message) || this.requestForMessage(message)) return;
+      this.retainReceipt(message, 'deferred_followup');
+      if (this.maintenance.paused || !Number.isInteger(minutes) || minutes < 1 || minutes > 1440 || !input.trim() || input.length > 30_000) return;
       const source = this.ownedTask(execution, ownerKey(message), project);
       if (source?.message.chatType !== 'p2p' || this.hasDedicatedContinuation(execution)) return;
       const thread = this.conversationThread(source.conversation), evidence = verify(execution);
@@ -381,7 +382,6 @@ export class AdmissionStore {
       const id = randomUUID(), due = now + minutes * 60_000, expires = due + followupWindow;
       this.db.prepare(`INSERT INTO deferred_followups (id,anchor,conversation,thread,evidence,origin,message,input,due,expires,status)
         VALUES (?,?,?,?,?,?,?,?,?,?,'pending')`).run(id, execution, source.conversation, thread, evidence, origin, JSON.stringify(message), input, due, expires);
-      this.retainReceipt(message, 'deferred_followup');
       return { ...anchor, id, due, expires, status: 'pending', request: null };
     });
   }
@@ -852,12 +852,15 @@ export class AdmissionStore {
     return this.db.prepare('SELECT * FROM deferred_followups WHERE request=?').get(request) as DeferredFollowup | undefined;
   }
 
-  dispatchTurn<T>(permit: Permit, send: () => Promise<T>): Promise<T> {
+  dispatchTurn<T>(permit: Permit, send: () => Promise<T>): Promise<T> | undefined {
     // Send writes the RPC synchronously; the database lock does not cover waiting for Codex.
     return this.transaction(() => {
       const request = this.startableRequest(permit);
       const followup = this.deferredForRequest(request.id);
-      if (followup && Date.now() >= followup.expires) throw new Error('Deferred follow-up start window elapsed');
+      if (followup && Date.now() >= followup.expires) {
+        this.db.prepare("UPDATE deferred_followups SET status='expired' WHERE id=?").run(followup.id);
+        return;
+      }
       return send();
     });
   }

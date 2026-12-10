@@ -75,7 +75,7 @@ const HELP_COMMANDS = section('命令', [
 type TurnStarted = { turn: { id: string; status: string } };
 interface AssignedTurn {
   prepare?: () => Promise<string | undefined>;
-  dispatch: (send: () => Promise<TurnStarted>) => Promise<TurnStarted>;
+  dispatch: (send: () => Promise<TurnStarted>) => Promise<TurnStarted> | undefined;
 }
 
 export class Bridge {
@@ -561,8 +561,14 @@ export class Bridge {
           return this.codex.request<TurnStarted>('turn/start', params);
         };
         let response: TurnStarted;
-        try { response = await (this.assignedTurn ? this.assignedTurn.dispatch(send) : send()); }
-        finally { active.executionStarting = false; }
+        try {
+          const dispatched = this.assignedTurn ? this.assignedTurn.dispatch(send) : send();
+          if (!dispatched) {
+            this.complete(active, 'interrupted', '定时续接未开始：可执行时间窗口已结束。');
+            continue;
+          }
+          response = await dispatched;
+        } finally { active.executionStarting = false; }
         if (!response.turn?.id) throw new Error('Invalid turn response');
         if (!active.done) {
           active.turn = response.turn.id;
