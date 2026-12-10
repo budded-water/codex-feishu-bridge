@@ -16,12 +16,12 @@ The opt-in handoff gateway SHALL accept a plain-text `/follow-up <minutes> <task
 
 #### Scenario: An admission refusal survives redelivery
 
-- **WHEN** a booking command is refused because admission is paused or a booking already exists
+- **WHEN** a booking command is refused because the feature is unavailable, admission is paused or a booking already exists
 - **THEN** the gateway SHALL retain the refusal by message identity and SHALL require a fresh owner message after the condition clears
 
 ### Requirement: Scheduler wakeup and bounded dispatch
 
-An Auto Loop cron rule SHALL invoke a fixed local maintenance operation with no user content. A due delegation SHALL enter the ordinary event/Worker path only if admission is open, the owner remains authorized, the canonical project has drained, and the exact anchor is current. The admitted task SHALL keep its deadline and anchor at Worker reservation. The Worker SHALL revalidate the active permit and deadline before submitting the native turn.
+An Auto Loop cron rule SHALL invoke a fixed local maintenance operation with no user content. A due delegation SHALL enter the ordinary event/Worker path only if admission is open, the owner remains authorized, the canonical project has drained, and the exact anchor is current. The admitted task SHALL keep its deadline and anchor at Worker reservation. The Worker SHALL revalidate the active permit, deadline and eligibility under its current configuration before submitting the native turn.
 
 #### Scenario: Project busy, anchor superseded or window expired
 

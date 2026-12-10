@@ -44,6 +44,7 @@ export type DeferredFollowup = {
 const followupWindow = 15 * 60_000;
 export const DEFERRED_ANCHOR_CHANGED = 'deferred_anchor_changed';
 export const DEFERRED_WINDOW_EXPIRED = 'deferred_window_expired';
+export type DeferredLaunchRefusal = 'expired' | 'stale';
 export type ExecutionRecord = {
   id: string; request: string; project: string; status: 'active' | 'unknown' | 'completed' | 'interrupted';
   evidence: string | null; problem: string | null;
@@ -852,14 +853,17 @@ export class AdmissionStore {
     return this.db.prepare('SELECT * FROM deferred_followups WHERE request=?').get(request) as DeferredFollowup | undefined;
   }
 
-  dispatchTurn<T>(permit: Permit, send: () => Promise<T>): Promise<T> | undefined {
+  dispatchTurn<T>(permit: Permit, send: () => Promise<T>, allowDeferred = false): Promise<T> | DeferredLaunchRefusal {
     // Send writes the RPC synchronously; the database lock does not cover waiting for Codex.
     return this.transaction(() => {
       const request = this.startableRequest(permit);
       const followup = this.deferredForRequest(request.id);
-      if (followup && Date.now() >= followup.expires) {
-        this.db.prepare("UPDATE deferred_followups SET status='expired' WHERE id=?").run(followup.id);
-        return;
+      if (followup) {
+        const refusal = Date.now() >= followup.expires ? 'expired' : !allowDeferred ? 'stale' : undefined;
+        if (refusal) {
+          this.db.prepare('UPDATE deferred_followups SET status=? WHERE id=?').run(refusal, followup.id);
+          return refusal;
+        }
       }
       return send();
     });
@@ -913,12 +917,16 @@ export class AdmissionStore {
     return this.execution(permit.execution)!;
   }
 
-  terminal(permit: Permit, status: 'completed' | 'interrupted', evidence: string): ExecutionRecord {
+  terminal(permit: Permit, status: 'completed' | 'interrupted', evidence: string, unsubmittedTurn = false): ExecutionRecord {
     return this.transaction(() => {
       const execution = this.validatePermit(permit);
       if (execution.status === 'completed' || execution.status === 'interrupted') {
         if (execution.status !== status || execution.evidence !== evidence) throw new Error('Conflicting terminal evidence');
         return execution;
+      }
+      if (status === 'interrupted' && unsubmittedTurn) {
+        this.db.prepare("UPDATE deferred_followups SET status='expired' WHERE request=? AND status='queued' AND expires<=?")
+          .run(execution.request, Date.now());
       }
       this.db.prepare('UPDATE executions SET status=?, evidence=? WHERE id=?').run(status, evidence, execution.id);
       this.db.prepare('DELETE FROM guards WHERE execution=?').run(execution.id);

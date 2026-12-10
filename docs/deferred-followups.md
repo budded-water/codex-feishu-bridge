@@ -47,6 +47,6 @@
 
 ## 执行与恢复
 
-Auto Loop 只负责定时唤醒和任务调度。Bridge 在现有 SQLite 事务中一次提交请求、source outbox 和预约状态，然后走现有 `POST /v1/events`、Worker 和 `bridge-native`。Worker 保留原会话和截止时间约束，并在提交 native turn 时重查授权。发现类监控继续走已有观察和通知流程。
+Auto Loop 只负责定时唤醒和任务调度。Bridge 在现有 SQLite 事务中一次提交请求、source outbox 和预约状态，然后走现有 `POST /v1/events`、Worker 和 `bridge-native`。Worker 保留原会话和截止时间约束，并在提交 native turn 时核对自身配置的启用状态、操作者维护权限和执行授权。发现类监控继续走已有观察和通知流程。
 
 备份现有 handoff 数据库即可保留预约和原始消息身份。回迁旧版队列前撤销剩余预约并排空已入队任务。新版本的安排和状态在历史 handoff 库中保留。

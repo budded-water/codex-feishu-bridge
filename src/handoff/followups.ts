@@ -3,7 +3,7 @@ import type { State } from '../state.js';
 import type { IncomingMessage } from '../types.js';
 import type { PilotAdmission } from './gateway.js';
 import type { NativeExecutions } from './native.js';
-import { isMaintenanceOwner } from './owner-access.js';
+import { isDeferredFollowupOwner } from './owner-access.js';
 import type { DeferredFollowup } from './store.js';
 
 const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
@@ -15,6 +15,7 @@ export class OwnerFollowups {
 
   receive(message: IncomingMessage) {
     if (!this.authorized(message)) return { status: 'ignored' as const };
+    if (this.state.hasSeen(message)) return { status: 'duplicate' as const };
     const text = message.text.trim();
     const { store, project } = this.admission;
     const booking = schedule.exec(text), cancellation = cancel.exec(text);
@@ -46,8 +47,7 @@ export class OwnerFollowups {
   }
 
   private authorized(message: IncomingMessage): boolean {
-    return (this.config.allowedTenant === null || this.config.allowedTenant === message.tenant) &&
-      isMaintenanceOwner(this.admission.scope, this.config, message);
+    return isDeferredFollowupOwner(this.admission.scope, this.config, message);
   }
 
   private sealedEvidence = (execution: string): string | undefined => {

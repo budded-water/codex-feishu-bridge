@@ -79,7 +79,7 @@ try {
     approvalUsers: [deferred ? scope.operator : 'ou_fixture_admin'], approvalChat: deferred ? scope.chat : 'oc_fixture_admin', codexExecutable: native ? 'codex' : process.execPath,
     stateDirectory: state, projects: scope.projects, projectRouting: 'workspace' }));
   const privateConfig = join(scratch, 'handoff.config.json');
-  writeFileSync(privateConfig, JSON.stringify({ scope, stateDirectory: state, bridgeConfig, hubUrl: url }));
+  writeFileSync(privateConfig, JSON.stringify({ scope, stateDirectory: state, bridgeConfig, hubUrl: url, deferredFollowups: deferred }));
   Object.assign(env, { HANDOFF_CONFIG: privateConfig, HANDOFF_SOURCE_KEY: sourceKey,
     HANDOFF_CODEX_PREFIX: native ? '[]' : JSON.stringify([join(root, 'test/fixtures/codex-probe.mjs'), auditFile]) });
   admission = new PilotAdmission(state, scope, loadConfig(bridgeConfig).projectRouting);

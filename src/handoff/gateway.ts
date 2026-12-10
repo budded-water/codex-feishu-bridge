@@ -134,10 +134,10 @@ export class PilotAdmission {
     return this.store.uncertain(permit, reason);
   }
 
-  terminal(permit: Permit, evidence: { status: 'completed' | 'interrupted'; processSettled: true; reference: string }) {
+  terminal(permit: Permit, evidence: { status: 'completed' | 'interrupted'; processSettled: true; reference: string; unsubmittedTurn?: boolean }) {
     if (!evidence || evidence.processSettled !== true || !['completed', 'interrupted'].includes(evidence.status) ||
       typeof evidence.reference !== 'string' || !evidence.reference.trim() || evidence.reference.length > 2000) throw new Error('Missing terminal evidence');
-    return this.store.terminal(permit, evidence.status, evidence.reference);
+    return this.store.terminal(permit, evidence.status, evidence.reference, evidence.unsubmittedTurn);
   }
 
   reconcile(inputMessage: IncomingMessage, decision: { execution: string; processSettled: true; effectsChecked: true; reference: string }): void {

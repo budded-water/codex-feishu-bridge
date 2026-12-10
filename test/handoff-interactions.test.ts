@@ -50,7 +50,7 @@ function setup(t: TestContext, publish: () => Promise<void> = async () => {}, co
     stateDirectory: join(root, 'state'), approvalTimeoutSeconds: 300, projects: scope.projects, projectRouting: 'manual' };
   let admission = new PilotAdmission(config.stateDirectory, scope);
   const codex = new ManagedFake();
-  let native = new NativeExecutions(admission, config, () => codex);
+  let native = new NativeExecutions(admission, config, () => codex, undefined, { deferredFollowups });
   const sent: { chat: string; text: string; id: string; options?: DeliveryOptions }[] = [];
   const reactions = new Map<string, string>();
   let send = async (chat: string, text: string, id: string, options?: DeliveryOptions): Promise<string | void> => {
@@ -81,14 +81,14 @@ function setup(t: TestContext, publish: () => Promise<void> = async () => {}, co
     const thread = String(call.params.threadId), turn = 'turn-2';
     return { message, request: admitted.request, running, thread, turn };
   };
-  const restart = async (reopenAdmission = false) => {
+  const restart = async (reopenAdmission = false, enableFollowups = deferredFollowups) => {
     await interactions.close();
     if (reopenAdmission) {
       admission.close();
       admission = new PilotAdmission(config.stateDirectory, scope);
-      native = new NativeExecutions(admission, config, () => codex);
+      native = new NativeExecutions(admission, config, () => codex, undefined, { deferredFollowups: enableFollowups });
     }
-    interactions = new PilotInteractions(admission, config, { flush: publish, diagnose: async () => ({ status: 'unavailable' }) }, native, sender, port, ['fixture-private-secret'], context, undefined, workflows, undefined, deferredFollowups);
+    interactions = new PilotInteractions(admission, config, { flush: publish, diagnose: async () => ({ status: 'unavailable' }) }, native, sender, port, ['fixture-private-secret'], context, undefined, workflows, undefined, enableFollowups);
     await interactions.recover();
     return interactions;
   };
@@ -3523,4 +3523,78 @@ test('a changed allowed tenant refuses deferred execution from the previous enro
   assert.equal(h.admission.store.ownerFollowups(booking, h.admission.project)[0]?.status, 'stale');
   assert.equal(h.admission.store.requests().length, 1);
   assert.equal(h.codex.calls.filter(call => call.method === 'turn/start').length, 1);
+});
+
+test('activation does not schedule a redelivered message already refused as unavailable', async t => {
+  const h = setup(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  h.config.approvalUsers = [h.admission.scope.operator];
+  h.config.approvalChat = h.admission.scope.chat;
+  const first = await h.launch();
+  h.codex.complete(first.thread, first.turn);
+  await first.running;
+  const booking = h.actor('/follow-up 1 ' + first.request.execution + ' Continue once');
+  assert.equal(h.interactions.receive(booking).status, 'rejected');
+  await drain(h);
+  assert.ok(h.sent.some(row => row.options?.replyTo === booking.id && row.text.includes('命令不可用')));
+
+  await h.restart(true, true);
+  assert.equal(h.interactions.receive(booking).status, 'duplicate');
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(h.interactions.followupTick(), { released: false });
+  assert.equal(h.admission.store.ownerFollowups(booking, h.admission.project).length, 0);
+  assert.equal(h.admission.store.requests().length, 1);
+});
+
+test('the Worker refuses an admitted follow-up after the role or feature is withdrawn', async t => {
+  for (const change of ['role removed', 'feature disabled']) await t.test(change, async t => {
+    const h = setup(t, undefined, undefined, [], {}, true);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const first = await h.launch();
+    h.codex.complete(first.thread, first.turn);
+    await first.running;
+    const booking = h.actor('/follow-up 1 ' + first.request.execution + ' Continue once');
+    h.interactions.receive(booking);
+    t.mock.timers.tick(60_000);
+    assert.deepEqual(h.interactions.followupTick(), { released: true });
+    const followup = h.admission.store.requestForMessage(booking)!;
+    if (change === 'role removed') h.config.approvalUsers = [];
+    const runner = new NativeExecutions(h.admission, h.config, () => h.codex, undefined, { deferredFollowups: change !== 'feature disabled' });
+    const grant = h.admission.store.reserve(followup.id, 2);
+    if (grant.kind !== 'start') throw new Error('Expected the already admitted task to reach the final guard');
+    const result = await runner.run(grant.permit);
+    assert.equal(result.outcome.status, 'interrupted');
+    assert.equal(h.admission.store.ownerFollowups(booking, h.admission.project)[0]?.status, 'stale');
+    assert.equal(h.codex.calls.filter(call => call.method === 'turn/start').length, 1);
+    await drain(h);
+    assert.ok(h.sent.some(row => row.options?.replyTo === booking.id && row.text.includes('授权已变化')));
+  });
+});
+
+test('a follow-up that fails during resume after the deadline is recorded as expired', async t => {
+  const h = setup(t, undefined, undefined, [], {}, true);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const first = await h.launch();
+  h.codex.complete(first.thread, first.turn);
+  await first.running;
+  const booking = h.actor('/follow-up 1 ' + first.request.execution + ' Continue once');
+  h.interactions.receive(booking);
+  t.mock.timers.tick(60_000);
+  h.interactions.followupTick();
+  const followup = h.admission.store.requestForMessage(booking)!;
+  const grant = h.admission.store.reserve(followup.id, 2);
+  if (grant.kind !== 'start') throw new Error('No native grant');
+  const request = h.codex.request.bind(h.codex);
+  h.codex.request = async <T>(method: string, params: unknown) => {
+    if (method === 'thread/resume') {
+      t.mock.timers.tick(15 * 60_000);
+      throw new Error('Resume failed after the booking deadline');
+    }
+    return request<T>(method, params);
+  };
+  const result = await h.native.run(grant.permit);
+  assert.equal(result.outcome.status, 'interrupted');
+  assert.equal(h.codex.calls.filter(call => call.method === 'turn/start').length, 1);
+  await h.restart(true);
+  assert.equal(h.admission.store.ownerFollowups(booking, h.admission.project)[0]?.status, 'expired');
 });

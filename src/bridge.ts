@@ -1,3 +1,4 @@
+import type { DeferredLaunchRefusal } from './handoff/store.js';
 import { attachmentUnavailable } from './handoff/attachments.js';
 import { browserAccessDenial } from './browser-access.js';
 import { PermissionSession } from './permission-state.js';
@@ -75,7 +76,7 @@ const HELP_COMMANDS = section('命令', [
 type TurnStarted = { turn: { id: string; status: string } };
 interface AssignedTurn {
   prepare?: () => Promise<string | undefined>;
-  dispatch: (send: () => Promise<TurnStarted>) => Promise<TurnStarted> | undefined;
+  dispatch: (send: () => Promise<TurnStarted>) => Promise<TurnStarted> | DeferredLaunchRefusal;
 }
 
 export class Bridge {
@@ -563,8 +564,10 @@ export class Bridge {
         let response: TurnStarted;
         try {
           const dispatched = this.assignedTurn ? this.assignedTurn.dispatch(send) : send();
-          if (!dispatched) {
-            this.complete(active, 'interrupted', '定时续接未开始：可执行时间窗口已结束。');
+          if (typeof dispatched === 'string') {
+            this.complete(active, 'interrupted', dispatched === 'expired'
+              ? '定时续接的可执行时间窗口已结束，没有启动模型任务。'
+              : '定时续接的授权已变化，没有启动模型任务。');
             continue;
           }
           response = await dispatched;

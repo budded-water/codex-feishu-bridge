@@ -53,7 +53,8 @@ async function main(): Promise<void> {
       }
     } catch { /* Ordinary tasks need no new budget source; repair goals fail closed without the actual launch budget. */ }
     runtime = new NativeExecutions(gateway, config, () => new CodexClient(config.codexExecutable, prefix as string[], 30_000, config.codexReasoningEffort),
-      verificationProfiles(value.verificationProfiles), { outerDeadline, nativePermissions: nativePermissions(value.nativePermissions) });
+      verificationProfiles(value.verificationProfiles), { outerDeadline, nativePermissions: nativePermissions(value.nativePermissions),
+        deferredFollowups: value.deferredFollowups === true });
     await runtime.recover();
     const grant = await outbox.claimContext(run, turn.cwd, JSON.parse(readFileSync(contextFile, 'utf8')));
     let report: NativeReport | undefined;
