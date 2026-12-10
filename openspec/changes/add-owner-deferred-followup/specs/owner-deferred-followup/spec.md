@@ -28,7 +28,9 @@ An Auto Loop cron rule SHALL invoke a fixed local maintenance operation with no 
 - **WHEN** the project is busy or admission is paused
 - **THEN** no follow-up SHALL be admitted during that wakeup
 - **AND** a stale, revoked or expired delegation SHALL never start a native turn
+- **AND** an expired request with no Worker grant SHALL leave the admission queue
 - **AND** expiry during native preparation SHALL be retained in the booking status
+- **AND** a confirmed unsubmitted turn SHALL preserve the previous completed conversation anchor
 
 #### Scenario: Native approval required
 

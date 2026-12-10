@@ -50,7 +50,13 @@ export type ExecutionRecord = {
   evidence: string | null; problem: string | null;
 };
 export type Reservation = { kind: 'start'; permit: Permit; request: RequestRecord } |
-  { kind: 'existing'; execution: ExecutionRecord } | { kind: 'blocked' | 'busy' | 'withdrawn' };
+  { kind: 'existing'; execution: ExecutionRecord } | { kind: 'blocked' | 'busy' } | UnstartedReservation;
+type UnstartedReservation = { kind: 'withdrawn' | DeferredLaunchRefusal };
+export function unstartedReservation(request?: RequestRecord): UnstartedReservation | undefined {
+  if (request?.blocked === OWNER_WITHDRAWN) return { kind: 'withdrawn' };
+  if (request?.blocked === DEFERRED_WINDOW_EXPIRED) return { kind: 'expired' };
+  if (request?.blocked === DEFERRED_ANCHOR_CHANGED) return { kind: 'stale' };
+}
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const settledTaskReplyDecisions = `SELECT q.origin FROM task_replies q JOIN controls c ON c.origin=q.origin
   JOIN executions e ON e.id=c.execution WHERE q.kind='live' AND c.status IN ('received','rejected') AND e.status<>'active'`;
@@ -410,6 +416,10 @@ export class AdmissionStore {
     now = Date.now()): RequestRecord | undefined {
     return this.transaction(() => {
       this.db.prepare("UPDATE deferred_followups SET status='expired' WHERE status='pending' AND expires<=?").run(now);
+      const expired = this.db.prepare(`SELECT r.id FROM deferred_followups f JOIN requests r ON r.id=f.request
+        WHERE r.project=? AND r.blocked IS NULL AND f.status='queued' AND f.expires<=?
+        AND NOT EXISTS(SELECT 1 FROM executions e WHERE e.request=r.id)`).all(project, now) as { id: string }[];
+      for (const { id } of expired) this.refuseDeferredRequest(id, 'expired');
       const due = this.db.prepare(`SELECT f.* FROM deferred_followups f JOIN conversations c ON c.id=f.conversation
         WHERE c.project=? AND f.status='pending' AND f.due<=? ORDER BY f.due,f.rowid`).all(project, now) as
         (DeferredFollowup & { message: string; input: string })[];
@@ -798,7 +808,8 @@ export class AdmissionStore {
       this.db.prepare('INSERT OR IGNORE INTO assignments VALUES (?,?)').run(run, request.id);
       const existing = this.execution(request.execution);
       if (existing) return { kind: 'existing', execution: existing };
-      if (request.blocked === OWNER_WITHDRAWN) return { kind: 'withdrawn' };
+      const unstarted = unstartedReservation(request);
+      if (unstarted) return unstarted;
       if (request.blocked || this.submission(request.id)?.status === 'blocked') return { kind: 'blocked' };
       const held = this.db.prepare('SELECT execution FROM guards WHERE project=?').get(request.project) as { execution: string } | undefined;
       if (held) {
@@ -814,13 +825,10 @@ export class AdmissionStore {
       }
       const followup = this.deferredForRequest(request.id);
       if (followup) {
-        const problem = Date.now() >= followup.expires ? DEFERRED_WINDOW_EXPIRED
-          : this.followupAnchorMatches(followup) ? undefined : DEFERRED_ANCHOR_CHANGED;
-        if (problem) {
-          this.db.prepare('UPDATE requests SET blocked=? WHERE id=?').run(problem, request.id);
-          this.db.prepare('UPDATE deferred_followups SET status=? WHERE id=?')
-            .run(problem === DEFERRED_WINDOW_EXPIRED ? 'expired' : 'stale', followup.id);
-          return { kind: 'blocked' };
+        const refusal = Date.now() >= followup.expires ? 'expired' : this.followupAnchorMatches(followup) ? undefined : 'stale';
+        if (refusal) {
+          this.refuseDeferredRequest(request.id, refusal);
+          return { kind: refusal };
         }
       }
       const permit = { execution: request.execution, token: randomUUID() };
@@ -847,6 +855,13 @@ export class AdmissionStore {
       throw new Error('Execution no longer holds launch authority');
     }
     return this.request(execution.request)!;
+  }
+
+  private refuseDeferredRequest(request: string, refusal: DeferredLaunchRefusal): void {
+    const reason = refusal === 'expired' ? DEFERRED_WINDOW_EXPIRED : DEFERRED_ANCHOR_CHANGED;
+    this.db.prepare('UPDATE requests SET blocked=? WHERE id=?').run(reason, request);
+    this.db.prepare("UPDATE submissions SET status='blocked',problem=? WHERE request=?").run(reason, request);
+    this.db.prepare('UPDATE deferred_followups SET status=? WHERE request=?').run(refusal, request);
   }
 
   private deferredForRequest(request: string): DeferredFollowup | undefined {
@@ -925,8 +940,14 @@ export class AdmissionStore {
         return execution;
       }
       if (status === 'interrupted' && unsubmittedTurn) {
-        this.db.prepare("UPDATE deferred_followups SET status='expired' WHERE request=? AND status='queued' AND expires<=?")
-          .run(execution.request, Date.now());
+        const followup = this.deferredForRequest(execution.request);
+        if (followup && this.db.prepare('SELECT 1 FROM executions WHERE id=? AND native_turn IS NULL').get(execution.id)) {
+          if (followup.status === 'queued' && Date.now() >= followup.expires) {
+            this.db.prepare("UPDATE deferred_followups SET status='expired' WHERE id=?").run(followup.id);
+          }
+          this.db.prepare('UPDATE conversations SET last_execution=? WHERE id=? AND thread=? AND last_execution=?')
+            .run(followup.anchor, followup.conversation, followup.thread, execution.id);
+        }
       }
       this.db.prepare('UPDATE executions SET status=?, evidence=? WHERE id=?').run(status, evidence, execution.id);
       this.db.prepare('DELETE FROM guards WHERE execution=?').run(execution.id);

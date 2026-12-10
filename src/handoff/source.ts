@@ -1,6 +1,6 @@
 import { record } from '../types.js';
 import { PilotAdmission, REQUEST_EVENT } from './gateway.js';
-import { OWNER_WITHDRAWN, type Reservation, type Submission } from './store.js';
+import { unstartedReservation, type Reservation, type Submission } from './store.js';
 
 export type HubDiagnostic = { status: 'verified'; state: 'queued' | 'claimed' | 'done' | 'nothing' | 'cancelled' | 'failed' } | { status: 'missing' | 'unavailable' | 'mismatch' };
 type SourceReceipt = { event: number; routed: string[]; paused: string[] };
@@ -74,7 +74,7 @@ export class SourceOutbox {
 
   private async confirm(submission: Submission): Promise<SourceOutcome> {
     const request = this.gateway.store.request(submission.request);
-    if (!request) throw new Error('Missing admitted request');
+    if (!request || unstartedReservation(request)) throw new Error('Admitted request is no longer publishable');
     if ((request.message.chatType === 'group' || request.message.imageKeys?.length || request.message.attachment) &&
       !this.gateway.store.reference(request.execution, request.message)) throw new Error('Message references have not been prepared');
     let event = submission.event;
@@ -102,7 +102,8 @@ export class SourceOutbox {
 
   private async reserve({ request, run }: ReturnType<PilotAdmission['assignment']>): Promise<Reservation> {
     const submission = this.gateway.store.submission(request.id);
-    if (request.blocked === OWNER_WITHDRAWN) return { kind: 'withdrawn' };
+    const unstarted = unstartedReservation(request);
+    if (unstarted) return unstarted;
     if (request.blocked || submission?.status === 'blocked') return { kind: 'blocked' };
     if (!submission) throw new Error('Assignment has no submission intent');
     try {
@@ -110,8 +111,9 @@ export class SourceOutbox {
       if (outcome.runs[0]!.run !== run || outcome.runs[0]!.state !== 'claimed') throw new Error('Assignment is not the source event\'s active run');
       return this.gateway.store.reserve(request.id, run);
     } catch (error) {
-      // Source I/O may fail after an owner has durably withdrawn this unstarted request.
-      if (this.gateway.store.request(request.id)?.blocked === OWNER_WITHDRAWN) return { kind: 'withdrawn' };
+      // Source I/O may fail after admission has durably closed this unstarted request.
+      const closed = unstartedReservation(this.gateway.store.request(request.id));
+      if (closed) return closed;
       throw error;
     }
   }

@@ -3385,7 +3385,7 @@ test('expiry after scheduling but before reservation blocks a deferred turn', as
   h.interactions.followupTick();
   const followup = h.admission.store.requestForMessage(booking)!;
   t.mock.timers.tick(15 * 60_000);
-  assert.deepEqual(h.admission.store.reserve(followup.id, 2), { kind: 'blocked' });
+  assert.deepEqual(h.admission.store.reserve(followup.id, 2), { kind: 'expired' });
   assert.equal(h.admission.store.execution(followup.execution), undefined);
   assert.equal(h.admission.store.ownerFollowups(booking, h.admission.project)[0]?.status, 'expired');
   assert.equal(h.admission.store.drainStatus().queued, 0);
@@ -3474,6 +3474,10 @@ test('a reserved follow-up expires during native thread resume without starting 
   assert.equal(h.admission.store.ownerFollowups(booking, h.admission.project)[0]?.status, 'expired');
   await drain(h);
   assert.ok(h.sent.some(row => row.options?.replyTo === booking.id && row.text.includes('可执行时间窗口已结束')));
+  const fresh = h.actor('/follow-up 1 ' + first.request.execution + ' Try again');
+  h.interactions.receive(fresh);
+  assert.equal(h.admission.store.ownerFollowups(fresh, h.admission.project)[0]?.status, 'pending');
+  assert.equal(h.admission.store.ownerFollowups(fresh, h.admission.project)[0]?.anchor, first.request.execution);
 });
 
 test('redelivering refused bookings after their admission conditions change cannot create tasks', async t => {
@@ -3597,4 +3601,31 @@ test('a follow-up that fails during resume after the deadline is recorded as exp
   assert.equal(h.codex.calls.filter(call => call.method === 'turn/start').length, 1);
   await h.restart(true);
   assert.equal(h.admission.store.ownerFollowups(booking, h.admission.project)[0]?.status, 'expired');
+});
+
+test('wakeup expires an unclaimed request and releases the next due booking', async t => {
+  const h = setup(t, undefined, undefined, [], {}, true);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const first = await h.launch();
+  h.codex.complete(first.thread, first.turn);
+  await first.running;
+  const booking = h.actor('/follow-up 1 ' + first.request.execution + ' Initial clock request');
+  h.interactions.receive(booking);
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(h.interactions.followupTick(), { released: true });
+  const expired = h.admission.store.requestForMessage(booking)!;
+  h.admission.store.rememberEvent(expired.id, 1234);
+  h.admission.store.routed(expired.id, true);
+  const next = h.actor('/follow-up 16 ' + first.request.execution + ' Later clock request');
+  h.interactions.receive(next);
+  t.mock.timers.tick(16 * 60_000);
+  assert.deepEqual(h.interactions.followupTick(), { released: true });
+  assert.equal(h.admission.store.submission(expired.id)?.status, 'blocked');
+  assert.equal(h.admission.store.submission(expired.id)?.event, 1234);
+  assert.deepEqual(h.admission.store.reserve(expired.id, 2), { kind: 'expired' });
+  assert.equal(h.admission.store.execution(expired.execution), undefined);
+  assert.equal(h.admission.store.requestForMessage(next)?.input, 'Later clock request');
+  assert.equal(h.admission.store.drainStatus().queued, 1);
+  await drain(h);
+  assert.ok(h.sent.some(row => row.options?.replyTo === booking.id && row.text.includes('可执行时间窗口已结束')));
 });
