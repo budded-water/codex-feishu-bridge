@@ -518,7 +518,10 @@ class NativeOwner {
           }
           return context;
         },
-      }, this.permissions, checkStart);
+      }, this.permissions, {
+        prepare: checkStart,
+        dispatch: send => this.gateway.store.dispatchTurn(this.permit, send),
+      });
       this.state.transaction(() => {
         if (!this.state!.remember(this.request.message)) throw new Error('Assigned request already exists');
         const { id, chatType, createTime, parentId, imageKeys, attachment } = this.request.message;

@@ -1,5 +1,7 @@
 # Codex Feishu Bridge
 
+P1 网关支持可选的私聊定时续接。操作者可以指定已完成的任务和后续指令，由 Auto Loop 到时唤醒，沿用原 Codex 会话。 [定时续接](docs/deferred-followups.md)
+
 The opt-in [owner native-permissions feature](docs/native-permissions.md) is merged and deployed on the managed owner-private pilot with native Auto-review policy, proposal-bound Remember, rule inspection/revocation and explicit denied-command retry. Owner-private rule/review queries and one real read-only network command approved by native Auto-review without human intervention are accepted. Native Remember/save and approval-free reuse of one disclosed GitHub read prefix are also accepted; the temporary user-reviewer window is closed and Auto-review restored. Its [change](openspec/changes/enable-owner-native-permissions/tasks.md) remains active for owned revocation/renewed review and genuine Auto-review denial/retry acceptance.
 
 把安装在你电脑上的 Codex 接到飞书，让你或同事通过私聊、群内 `@机器人` 提交工作。

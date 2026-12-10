@@ -220,6 +220,7 @@ async function checkPilot(plan: MigrationPlan): Promise<void> {
   const admission = new PilotAdmission(plan.pilotDirectory, plan.scope, plan.config.projectRouting);
   const transport = new State(join(plan.pilotDirectory, 'transport'));
   try {
+    if (admission.store.hasPendingFollowups()) throw new Error('Revoke pending owner follow-ups before rollback');
     const status = admission.store.drainStatus();
     const delivery = transport.drainStatus();
     if (!status.paused || Object.entries(status).some(([key, value]) => key !== 'paused' && value !== 0) ||

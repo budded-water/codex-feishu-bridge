@@ -84,7 +84,7 @@ export class PilotAdmission {
     if (realpathSync(this.scope.projects[this.scope.pilot]!) !== this.directory) throw new Error('Pilot directory changed');
     const projectAddress = matterInput === undefined ? this.projectAddress(text) : undefined;
     if (projectAddress?.outsidePilot) {
-      this.store.retainRefusal(message, 'outside_pilot');
+      this.store.retainReceipt(message, 'outside_pilot');
       return { status: 'rejected', reason: 'outside_pilot' };
     }
     const input = matterInput ?? projectAddress?.input ?? message.text;

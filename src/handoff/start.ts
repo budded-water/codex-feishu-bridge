@@ -61,6 +61,11 @@ export async function startPilot(config: Config, auth: { appId: string; appSecre
     opening = (async () => {
       control = await openRuntimeControl(lease, request => {
         if (!admission || !interactions || !native) throw new Error('Pilot is opening');
+        if (request.command === 'followup-tick') {
+          if (stopping || request.task !== undefined || request.reference !== undefined) throw Error('Invalid follow-up wakeup');
+          lease.assertHeld();
+          return interactions.followupTick();
+        }
         if (request.command === 'visual-receipt') {
           const deadline = performance.now() + visualReceiptValidationMs;
           if (stopping) throw Error('Pilot is closing');
@@ -86,7 +91,7 @@ export async function startPilot(config: Config, auth: { appId: string; appSecre
       native = new NativeExecutions(admission, config, undefined, profiles, { nativePermissions: nativePermissions(value.nativePermissions) });
       const source = new SourceOutbox(admission, new AutoloopSource(hubUrl, sourceKey));
       interactions = new PilotInteractions(admission, config, source, native, feishu, feishu,
-        [auth.appSecret, sourceKey, process.env.OPENAI_API_KEY ?? ''], feishu, profiles, workflows, lease.assertHeld);
+        [auth.appSecret, sourceKey, process.env.OPENAI_API_KEY ?? ''], feishu, profiles, workflows, lease.assertHeld, value.deferredFollowups === true);
       admission.store.bindChannel('feishu', await feishu.botIdentity());
       await interactions.start();
     })();

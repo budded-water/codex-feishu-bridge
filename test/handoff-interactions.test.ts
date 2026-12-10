@@ -36,7 +36,7 @@ class ManagedFake extends FakeCodex implements ManagedCodex {
 }
 
 function setup(t: TestContext, publish: () => Promise<void> = async () => {}, context?: ContextPort, extraProjects: string[] = [],
-  workflows: VisualWorkflows = {}) {
+  workflows: VisualWorkflows = {}, deferredFollowups = false) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'handoff-interactions-')));
   const project = join(root, 'project'); mkdirSync(project);
   const projects = { pilot: project, ...Object.fromEntries(extraProjects.map(name => {
@@ -46,7 +46,7 @@ function setup(t: TestContext, publish: () => Promise<void> = async () => {}, co
   const scope: PilotScope = { installation: 'fixture', tenant: 'tenant', operator: 'ou_owner', chat: 'chat', projects,
     pilot: 'pilot', hubInstance: 'hub', source: 'fixture', rule: 'pilot', agent: 'native', agentUse: 'bridge-native' };
   const config: Config = { allowedUsers: ['ou_owner', 'ou_admin'], accessMode: 'allowlist', allowedTenant: 'tenant', enableGroups: false,
-    groupContextMessages: 0, groupContextImages: 0, approvalUsers: ['ou_admin'], approvalChat: 'admin', codexExecutable: 'codex',
+    groupContextMessages: 0, groupContextImages: 0, approvalUsers: deferredFollowups ? [scope.operator] : ['ou_admin'], approvalChat: deferredFollowups ? scope.chat : 'admin', codexExecutable: 'codex',
     stateDirectory: join(root, 'state'), approvalTimeoutSeconds: 300, projects: scope.projects, projectRouting: 'manual' };
   let admission = new PilotAdmission(config.stateDirectory, scope);
   const codex = new ManagedFake();
@@ -66,7 +66,7 @@ function setup(t: TestContext, publish: () => Promise<void> = async () => {}, co
   let add = async (message: string) => { const id = 'reaction-' + message; reactions.set(message, id); return id; };
   const port = { addReaction: (message: string) => add(message),
     findReaction: async (message: string) => reactions.get(message), removeReaction: (message: string) => remove(message) };
-  let interactions = new PilotInteractions(admission, config, { flush: publish, diagnose: async () => ({ status: 'unavailable' }) }, native, sender, port, ['fixture-private-secret'], context, undefined, workflows);
+  let interactions = new PilotInteractions(admission, config, { flush: publish, diagnose: async () => ({ status: 'unavailable' }) }, native, sender, port, ['fixture-private-secret'], context, undefined, workflows, undefined, deferredFollowups);
   const actor = (text: string, overrides = {}) => ({ tenant: scope.tenant, user: scope.operator, chat: scope.chat, id: randomUUID(), text, chatType: 'p2p' as const, ...overrides });
   const launch = async () => {
     const message = actor('Inspect this assigned task');
@@ -88,7 +88,7 @@ function setup(t: TestContext, publish: () => Promise<void> = async () => {}, co
       admission = new PilotAdmission(config.stateDirectory, scope);
       native = new NativeExecutions(admission, config, () => codex);
     }
-    interactions = new PilotInteractions(admission, config, { flush: publish, diagnose: async () => ({ status: 'unavailable' }) }, native, sender, port, ['fixture-private-secret'], context, undefined, workflows);
+    interactions = new PilotInteractions(admission, config, { flush: publish, diagnose: async () => ({ status: 'unavailable' }) }, native, sender, port, ['fixture-private-secret'], context, undefined, workflows, undefined, deferredFollowups);
     await interactions.recover();
     return interactions;
   };
@@ -3291,4 +3291,179 @@ test('unavailable SLS evidence does not block the next durable SMQ firing', asyn
   assert.equal(h.sent.filter(message => message.options?.matterCard?.source === 'sls-refund').length, 1);
   assert.equal(h.admission.store.requests().length, 0);
   await monitor.close();
+});
+
+test('owner-deferred follow-up survives restart and wakes exactly once in its original conversation', async t => {
+  const h = setup(t, undefined, undefined, [], {}, true);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const first = await h.launch();
+  h.codex.complete(first.thread, first.turn);
+  await first.running;
+  await h.interactions.flush();
+
+  const authorize = '/follow-up 1 ' + first.request.execution + ' Check the same candidate once';
+  const booking = h.actor(authorize);
+  assert.equal(h.interactions.receive(h.actor(authorize, { user: 'ou_admin' })).status, 'ignored');
+  assert.equal(h.interactions.receive(h.actor(authorize, { chatType: 'group' })).status, 'ignored');
+  h.interactions.receive(booking);
+  h.interactions.receive(booking);
+  h.interactions.receive(h.actor(authorize)); // One pending delegation per conversation.
+  assert.equal(h.admission.store.ownerFollowups(booking, h.admission.project).length, 1);
+  assert.deepEqual(h.interactions.followupTick(), { released: false });
+  assert.equal(h.admission.store.requests().length, 1);
+
+  await h.restart(true);
+  h.interactions.receive(booking);
+  t.mock.timers.tick(60_000);
+  h.admission.store.maintenance.quiesce();
+  assert.deepEqual(h.interactions.followupTick(), { released: false });
+  h.admission.store.maintenance.resume();
+  assert.deepEqual(h.interactions.followupTick(), { released: true });
+  assert.deepEqual(h.interactions.followupTick(), { released: false });
+  const followup = h.admission.store.requestForMessage(booking)!;
+  assert.equal(followup.conversation, first.request.conversation);
+  assert.equal(followup.message.id, booking.id);
+  assert.equal(followup.input, 'Check the same candidate once');
+  const reservation = h.admission.store.reserve(followup.id, 2);
+  if (reservation.kind !== 'start') throw new Error('Expected follow-up grant');
+  const running = h.native.run(reservation.permit);
+  await until(() => h.codex.calls.filter(call => call.method === 'turn/start').length === 2);
+  assert.equal(h.codex.calls.find(call => call.method === 'thread/resume')?.params.threadId, first.thread);
+  h.codex.complete(first.thread, 'turn-3');
+  assert.equal((await running).outcome.status, 'completed');
+  await drain(h);
+  assert.ok(h.sent.some(row => row.options?.replyTo === booking.id && row.text === 'Done'));
+});
+
+test('revoked, expired and superseded follow-ups create no native work', async t => {
+  const h = setup(t, undefined, undefined, [], {}, true);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const first = await h.launch();
+  h.codex.complete(first.thread, first.turn);
+  await first.running;
+  const booking = () => h.actor('/follow-up 1 ' + first.request.execution + ' Continue');
+  const firstBooking = booking();
+  h.interactions.receive(firstBooking);
+  const job = h.admission.store.ownerFollowups(firstBooking, h.admission.project)[0]!;
+  assert.equal(h.interactions.receive(h.actor('/cancel-follow-up ' + job.id, { user: 'ou_admin' })).status, 'ignored');
+  h.interactions.receive(h.actor('/cancel-follow-up ' + job.id));
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(h.interactions.followupTick(), { released: false });
+
+  const secondBooking = booking();
+  h.interactions.receive(secondBooking);
+  t.mock.timers.tick(16 * 60_000);
+  assert.deepEqual(h.interactions.followupTick(), { released: false });
+  assert.equal(h.admission.store.ownerFollowups(secondBooking, h.admission.project)[0]?.status, 'expired');
+
+  const thirdBooking = booking();
+  h.interactions.receive(thirdBooking);
+  const human = h.interactions.receive(h.actor('Continue the work now'));
+  assert.ok('request' in human);
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(h.interactions.followupTick(), { released: false });
+  const grant = h.admission.store.reserve(human.request.id, 2);
+  if (grant.kind !== 'start') throw new Error('Expected the human request to keep its place');
+  const running = h.native.run(grant.permit);
+  await until(() => h.codex.calls.filter(call => call.method === 'turn/start').length === 2);
+  h.codex.complete(first.thread, 'turn-3');
+  await running;
+  assert.deepEqual(h.interactions.followupTick(), { released: false });
+  assert.equal(h.admission.store.ownerFollowups(thirdBooking, h.admission.project)[0]?.status, 'stale');
+  assert.equal(h.admission.store.requests().length, 2);
+});
+
+test('expiry after scheduling but before reservation blocks a deferred turn', async t => {
+  const h = setup(t, undefined, undefined, [], {}, true);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const first = await h.launch();
+  h.codex.complete(first.thread, first.turn);
+  await first.running;
+  const booking = h.actor('/follow-up 1 ' + first.request.execution + ' Continue once');
+  h.interactions.receive(booking);
+  t.mock.timers.tick(60_000);
+  h.interactions.followupTick();
+  const followup = h.admission.store.requestForMessage(booking)!;
+  t.mock.timers.tick(15 * 60_000);
+  assert.deepEqual(h.admission.store.reserve(followup.id, 2), { kind: 'blocked' });
+  assert.equal(h.admission.store.execution(followup.execution), undefined);
+  assert.equal(h.admission.store.ownerFollowups(booking, h.admission.project)[0]?.status, 'expired');
+  assert.equal(h.admission.store.drainStatus().queued, 0);
+});
+
+test('native dispatch observes authority lost during thread preparation', async t => {
+  const h = setup(t);
+  const admitted = h.interactions.receive(h.actor('Do the task'));
+  assert.ok('request' in admitted);
+  const grant = h.admission.store.reserve(admitted.request.id, 1);
+  if (grant.kind !== 'start') throw new Error('No native grant');
+
+  const request = h.codex.request.bind(h.codex);
+  let preparing = false;
+  let allow: () => void = () => {};
+  const prepared = new Promise<void>(resolve => { allow = resolve; });
+  h.codex.request = async <T>(method: string, params: unknown) => {
+    if (method === 'thread/start') { preparing = true; await prepared; }
+    return request<T>(method, params);
+  };
+  const running = h.native.run(grant.permit);
+  try {
+    await until(() => preparing);
+    h.admission.store.ownerUnconfirmed(grant.permit.execution);
+    assert.equal(h.admission.store.execution(grant.permit.execution)?.status, 'unknown');
+  } finally { allow(); }
+  const result = await running;
+  assert.equal(result.outcome.status, 'interrupted');
+  assert.equal(h.codex.calls.filter(call => call.method === 'turn/start').length, 0);
+});
+
+test('an orphaned live receipt releases the private chat FIFO and retains its projection identity', async t => {
+  const h = setup(t);
+  const admission = h.interactions.receive(h.actor('Start the task'));
+  assert.ok('request' in admission);
+  assert.equal(h.admission.store.reserve(admission.request.id, 1).kind, 'start');
+  const receipt = { id: randomUUID(), chat: h.admission.scope.chat, body: 'Unconfirmed live steer receipt',
+    reply_to: 'steer-source', mentions: null, final: 0, ordinary_answer: 0, prompt_id: null, transient: 0 };
+  const projection = { messages: [receipt], prompts: [], sealed: false, checkpoint: null };
+  const initial = h.interactions.transport.state;
+  initial.projectNativeMessages(admission.request, projection);
+  initial.send(receipt.chat, 'Later private notice');
+  await h.interactions.transport.flush();
+  assert.equal(h.sent.length, 0);
+
+  h.admission.store.ownerUnconfirmed(admission.request.execution);
+  await h.interactions.transport.flush();
+  await h.interactions.transport.flush();
+  assert.ok(h.sent.some(row => row.text === 'Later private notice'));
+  assert.equal(h.sent.some(row => row.id === receipt.id), false);
+  await h.restart(true);
+  const reopened = h.interactions.transport.state;
+  assert.equal(reopened.projectedDelivery(receipt.id)?.execution, admission.request.execution);
+  reopened.projectNativeMessages(admission.request, { ...projection, sealed: true, checkpoint: 'later-confirmed-projection' });
+  await h.interactions.transport.flush();
+  assert.equal(h.sent.some(row => row.id === receipt.id), false);
+});
+
+test('a reserved follow-up expires during native thread resume without starting a turn', async t => {
+  const h = setup(t, undefined, undefined, [], {}, true);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const first = await h.launch();
+  h.codex.complete(first.thread, first.turn);
+  await first.running;
+  const booking = h.actor('/follow-up 1 ' + first.request.execution + ' Continue once');
+  h.interactions.receive(booking);
+  t.mock.timers.tick(60_000);
+  h.interactions.followupTick();
+  const followup = h.admission.store.requestForMessage(booking)!;
+  const grant = h.admission.store.reserve(followup.id, 2);
+  if (grant.kind !== 'start') throw new Error('No native grant');
+
+  const request = h.codex.request.bind(h.codex);
+  h.codex.request = async <T>(method: string, params: unknown) => {
+    if (method === 'thread/resume') t.mock.timers.tick(15 * 60_000);
+    return request<T>(method, params);
+  };
+  const result = await h.native.run(grant.permit);
+  assert.equal(result.outcome.status, 'interrupted');
+  assert.equal(h.codex.calls.filter(call => call.method === 'turn/start').length, 1);
 });

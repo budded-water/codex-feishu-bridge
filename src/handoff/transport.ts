@@ -8,7 +8,7 @@ import { Outbox, type Sender } from '../outbox.js';
 import { Feedback, type ReactionPort } from '../feedback.js';
 import type { PilotAdmission } from './gateway.js';
 import type { NativeExecutions } from './native.js';
-import { OWNER_WITHDRAWN, QUOTED_CONVERSATION_CHANGED, type RequestRecord } from './store.js';
+import { DEFERRED_ANCHOR_CHANGED, DEFERRED_WINDOW_EXPIRED, OWNER_WITHDRAWN, QUOTED_CONVERSATION_CHANGED, type RequestRecord } from './store.js';
 import { verificationText } from './verification-view.js';
 import { repairText } from './repair-view.js';
 import { ownerKey, type IncomingMessage } from '../types.js';
@@ -31,6 +31,11 @@ export class HandoffTransport {
     this.outbox = new Outbox(this.state, sender, secrets, async delivery => {
       const source = this.state.projectedDelivery(delivery.id);
       if (!source || !source.live) return true;
+      const status = gateway.store.execution(source.execution)?.status;
+      if (status === 'unknown' || (status !== 'active' && this.state.projectedFinal(source.execution))) {
+        this.state.abandonLiveDelivery(delivery.id);
+        return false;
+      }
       try { return await native.deliveryReady(source.execution, delivery.id); }
       catch { return false; }
     });
@@ -50,7 +55,11 @@ export class HandoffTransport {
       withdrawn ? 'interrupted' : request.blocked || unscheduled ? 'unknown' : execution?.status === 'active' ? 'running' : execution?.status ?? 'queued',
       matter && routing ? { matter, followup: reply?.followup === request.id, routing } : undefined);
     if (request.blocked === QUOTED_CONVERSATION_CHANGED) this.state.projectAdmissionNotice(request, '原任务的会话在等待期间发生变化，追问未启动。请重新说明需要处理的事项。');
-    else if (unscheduled && !withdrawn) this.state.projectAdmissionNotice(request, '请求已保存，但没有进入预期的调度规则，当前没有开始执行。请部署者检查路由配置；不会换一个编号自动重发。');
+    else if (request.blocked === DEFERRED_ANCHOR_CHANGED || request.blocked === DEFERRED_WINDOW_EXPIRED) {
+      this.state.projectAdmissionNotice(request, request.blocked === DEFERRED_ANCHOR_CHANGED
+        ? '定时续接未开始：原事项的会话已推进。'
+        : '定时续接未开始：可执行时间窗口已结束。');
+    } else if (unscheduled && !withdrawn) this.state.projectAdmissionNotice(request, '请求已保存，但没有进入预期的调度规则，当前没有开始执行。请部署者检查路由配置；不会换一个编号自动重发。');
   }
 
   private ownerPrivate(message: IncomingMessage): boolean {

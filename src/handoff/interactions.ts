@@ -14,6 +14,7 @@ import type { SourceOutbox } from './source.js';
 import { HandoffTransport } from './transport.js';
 import type { ControlRecord, RequestRecord } from './store.js';
 import { FeishuRecovery } from './recovery.js';
+import { OwnerFollowups } from './followups.js';
 import { OwnerQueue } from './queue.js';
 import { approvalActorAllowed, type ApprovalClick, type CardResult } from '../approval.js';
 import { isMaintenanceOwner } from './owner-access.js';
@@ -33,6 +34,7 @@ export class PilotInteractions {
   readonly transport: HandoffTransport;
   private recovery: FeishuRecovery;
   private queue: OwnerQueue;
+  private followups?: OwnerFollowups;
   private tasks: OwnerTasks;
   private deliveries: OwnerDeliveries;
   private matters: OwnerMatters;
@@ -50,10 +52,11 @@ export class PilotInteractions {
 
   constructor(readonly admission: PilotAdmission, private config: Config, private source: Pick<SourceOutbox, 'flush' | 'diagnose'>,
     private native: NativeExecutions, sender: Sender, reactions: ReactionPort, secrets: string[] = [], private contextPort?: ContextPort,
-    private profiles: VerificationProfiles = {}, private workflows: VisualWorkflows = {}, private assertVisualOwner = () => {}) {
+    private profiles: VerificationProfiles = {}, private workflows: VisualWorkflows = {}, private assertVisualOwner = () => {}, deferredFollowups = false) {
     this.transport = new HandoffTransport(admission, native, sender, reactions, secrets);
     this.recovery = new FeishuRecovery(admission, config, native, source, this.transport.state);
     this.queue = new OwnerQueue(admission, config, this.transport.state);
+    if (deferredFollowups) this.followups = new OwnerFollowups(admission, config, native, this.transport.state);
     this.deliveries = new OwnerDeliveries(admission, config, this.transport.state, native, profiles);
     this.matters = new OwnerMatters(admission, this.transport.state);
     this.tasks = new OwnerTasks(admission, config, native, this.transport.state, profiles);
@@ -70,6 +73,7 @@ export class PilotInteractions {
       this.transport.projectAttachmentReceipt(message);
       return { status: 'file-registered' as const };
     }
+    if (this.followups && /^\/(?:follow-up|follow-ups|cancel-follow-up)(?:\s|$)/.test(message.text.trim())) return this.followups.receive(message);
     if (this.admission.store.retained(message)) return { status: 'ignored' as const };
     if (message.unsupported === 'post' && isMaintenanceOwner(this.admission.scope, this.config, message)) {
       this.transport.state.transaction(() => {
@@ -164,6 +168,8 @@ export class PilotInteractions {
             '- `/delivery-wait 验证任务编号` 绑定通过的 Web 报告', '- `/delivery-confirm 任务编号 证据引用`，换行写后续任务']),
           section('查看与控制', ['- `/status` · `/status details` 查看状态', '- `/steer 内容` 补充要求 · `/stop` 停止', '- `/approve 编号` · `/reject 编号` · `/answer 编号 内容` 回应请求']),
           section('本人私聊维护', ['- `/tasks [页码]` 任务列表 · `/task 完整编号` 查看/刷新进度', '- `/rules` 原生规则 · `/reviews` 非通过审查记录', '- `/browser-retry 编号 local-change-confirmed` 本机处理后检查并续接普通任务', '- `/recover [编号 检查依据]` 检查后恢复', '- `/queue` 查看队列 · `/withdraw [完整请求编号]` 撤回', '维护操作还须具备审批角色；撤回仅处理尚未取得执行授权的请求。']),
+          this.followups ? section('定时续接', ['- `/follow-up 分钟 任务编号 指令` 定时续接原任务',
+            '- `/follow-ups` 查看记录 · `/cancel-follow-up 续接编号` 撤销等待触发的续接']) : undefined,
           Object.keys(this.profiles).length ? section('项目验证', ['- `/verify profile 任务内容` 新建验证任务',
             ...(Object.values(this.profiles).some(p => p.repair) ? ['- `/verify-repair profile 任务内容` 显式允许一轮修复'] : []),
             '- `/verification 任务编号` 查看历史观测', '- `/findings` 汇总待核对验证线索（只读）']) : undefined,
@@ -426,6 +432,11 @@ export class PilotInteractions {
       }
     })().finally(() => { this.controlWork = undefined; });
     return this.controlWork;
+  }
+
+  followupTick(): { released: boolean } {
+    if (!this.followups || this.closing) throw new Error('Deferred follow-ups are unavailable');
+    return { released: this.followups.tick() };
   }
 
   flush(): Promise<void> {

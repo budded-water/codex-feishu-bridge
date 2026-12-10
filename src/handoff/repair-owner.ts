@@ -149,7 +149,15 @@ export class RepairOwner {
       const session = this.state.select(this.request.message, this.gateway.scope.pilot, this.gateway.directory);
       const thread = previous?.native?.outcome.thread ?? this.gateway.store.conversationThread(this.request.conversation);
       if (thread) this.state.setThread(session.id, thread);
-      this.bridge = new Bridge(config, this.state, this.codex, undefined, this.permissions);
+      this.bridge = new Bridge(config, this.state, this.codex, undefined, this.permissions, {
+        dispatch: send => this.gateway.store.dispatchTurn(this.permit, () => {
+          const goal = this.goal();
+          if (this.abort.signal.aborted || goal.stop || Date.now() >= goal.deadline || goal.attempts.at(-1)?.id !== attempt.id) {
+            throw new Error('Repair attempt no longer holds launch authority');
+          }
+          return send();
+        }),
+      });
       const { id, chatType, createTime, parentId } = this.request.message;
       const source = { id, chatType, createTime, parentId };
       if (previous) {
