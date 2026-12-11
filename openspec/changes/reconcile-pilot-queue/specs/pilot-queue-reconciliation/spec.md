@@ -22,7 +22,7 @@ The gateway SHALL inspect scheduled requests using the retained authenticated so
 - **WHEN** the matching Hub run is terminal and the request has no native grant
 - **THEN** the request SHALL leave the actionable queue and retain its original event, run and terminal disposition for history
 - **AND** recovery diagnostics SHALL exclude that history from remaining blocked work
-- **AND** later deliveries or assignments SHALL create zero native turns for that request
+- **AND** later deliveries or assignments SHALL create zero native turns for that request, and only the retained exact run SHALL receive the known-unstarted Worker receipt
 - **AND** an unstarted verification or repair SHALL be closed with zero verification or repair runs
 - **AND** the terminal task projection and its specific owner notice SHALL commit atomically
 - **AND** rollback SHALL require that terminal notice and its delivery to have drained

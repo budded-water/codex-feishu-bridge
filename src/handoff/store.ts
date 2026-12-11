@@ -726,6 +726,14 @@ export class AdmissionStore {
     });
   }
 
+  hubEndedAssignment(request: string, run: number): { kind: 'hub-ended' } | undefined {
+    const assignments = this.db.prepare(`SELECT a.run FROM requests r LEFT JOIN assignments a ON a.request=r.id
+      WHERE r.id=? AND r.blocked=?`).all(request, HUB_ENDED_UNSTARTED);
+    if (!assignments.length) return;
+    if (assignments.length !== 1 || assignments[0]!.run !== run) throw new Error('Assignment does not match the retained terminal Hub run');
+    return { kind: 'hub-ended' };
+  }
+
   assignmentRuns(request: string): number[] {
     return (this.db.prepare('SELECT run FROM assignments WHERE request=? ORDER BY run').all(request) as { run: number }[]).map(row => row.run);
   }
@@ -742,6 +750,8 @@ export class AdmissionStore {
     return this.transaction(() => {
       const request = this.request(requestId);
       if (!request) throw new Error('Unknown admitted request');
+      const terminal = request.blocked === HUB_ENDED_UNSTARTED && this.hubEndedAssignment(requestId, run);
+      if (terminal) return terminal;
       const bound = this.db.prepare('SELECT request FROM assignments WHERE run=?').get(run) as { request: string } | undefined;
       if (bound && bound.request !== request.id) throw new Error('Run already belongs to another request');
       this.db.prepare('INSERT OR IGNORE INTO assignments VALUES (?,?)').run(run, request.id);
@@ -749,7 +759,6 @@ export class AdmissionStore {
       if (existing) return { kind: 'existing', execution: existing };
       if (request.blocked === OWNER_WITHDRAWN) return { kind: 'withdrawn' };
       const submission = this.submission(request.id);
-      if (submission?.problem === HUB_ENDED_UNSTARTED) return { kind: 'hub-ended' };
       if (request.blocked || submission?.status === 'blocked') return { kind: 'blocked' };
       const held = this.db.prepare('SELECT execution FROM guards WHERE project=?').get(request.project) as { execution: string } | undefined;
       if (held) {
