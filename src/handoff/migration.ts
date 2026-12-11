@@ -95,7 +95,7 @@ function facts(path: string): string {
   return database(path, false, db => {
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name!='maintenance' ORDER BY name").all() as { name: string }[];
     const data = tables.map(({ name }) => ({ name, rows: rows(db, '"' + name.replaceAll('"', '""') + '"').map(canonical).sort() }));
-    const additiveTables = new Set(['delivery_checkpoints', 'inbound_attachments']);
+    const additiveTables = new Set(['delivery_checkpoints', 'inbound_attachments', 'deferred_followups', 'held_live_deliveries']);
     return fingerprint(canonical(data.filter(table => table.rows.length > 0 || !additiveTables.has(table.name))));
   });
 }
@@ -220,6 +220,7 @@ async function checkPilot(plan: MigrationPlan): Promise<void> {
   const admission = new PilotAdmission(plan.pilotDirectory, plan.scope, plan.config.projectRouting);
   const transport = new State(join(plan.pilotDirectory, 'transport'));
   try {
+    if (admission.store.hasPendingFollowups()) throw new Error('Revoke pending owner follow-ups before rollback');
     const status = admission.store.drainStatus();
     const delivery = transport.drainStatus();
     if (!status.paused || Object.entries(status).some(([key, value]) => key !== 'paused' && value !== 0) ||

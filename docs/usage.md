@@ -1,5 +1,7 @@
 # 使用说明：把工作交给 Codex 分身
 
+启用 P1 定时续接后，私聊操作者可以用 `/follow-up 分钟 任务编号 指令` 安排原会话的一次续接，用 `/follow-ups` 查看状态。 [定时续接](deferred-followups.md)
+
 已配置 P1 验证 profile 的本人私聊还可使用 `/verify profile 任务内容` 和 `/verification 完整任务编号`；选择该 profile 会授权其登记的验证命令。原生任务完成后才进行验证，结果不等于独立 review 或发布授权，见 [项目验证](project-verification.md)。实际部署和验收范围另见 [验收记录](live-acceptance.md)。
 
 若 profile 另有受信任的 repair 策略，可用 `/verify-repair profile 任务内容` 显式允许一次修复续接。仅符合登记条件的功能断言失败会触发，最多两轮 Codex 和两次完整验证；`/stop` 停止整个任务。普通 `/verify` 仍为单轮。见 [有界修复](bounded-repair.md)；部署和实际飞书验收分别记录。
