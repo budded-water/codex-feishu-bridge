@@ -73,10 +73,16 @@ export class RepairOwner {
       if (incoming.op !== undefined || incoming.message !== undefined) throw new Error('Unrecognized owner operation');
       return this.snapshot();
     });
-    let timer: NodeJS.Timeout | undefined;
     try {
       writeFileSync(join(this.folder, 'native-owner.json'), JSON.stringify({ version: 2, binding: this.binding, permit: this.permit,
         socket: channel.path, pid: process.pid }), { mode: 0o600, flag: 'wx' });
+      this.gateway.store.confirmOwnerPublication(this.permit);
+    } catch (error) {
+      await channel.close();
+      throw error;
+    }
+    let timer: NodeJS.Timeout | undefined;
+    try {
       timer = setInterval(() => {
         if (this.goal().stop || Date.now() >= this.goal().deadline) void this.stop().catch(() => {});
       }, 25);
@@ -122,6 +128,8 @@ export class RepairOwner {
             uncertain ? 'Attempt settlement requires inspection; no replay' : goal.stop ? goal.reason : 'Work budget ended or continuation did not complete');
         }
         const final = this.goal(), native = final.attempts.at(-1)?.native;
+        // Admission can close a zero-attempt goal as part of revoking its permit.
+        if (!final.attempts.length) this.gateway.store.startableRequest(this.permit);
         const report: RepairReport = { version: 2, binding: this.binding, permit: this.permit, outcome: native?.outcome ?? this.outcome,
           childSettled: true, databaseHash: native?.databaseHash ?? null, checkpoint: randomUUID(), repair: this.gateway.store.repairs.binding(this.permit.execution) };
         writeFileSync(join(this.folder, 'repair-manifest.json'), JSON.stringify(final), { mode: 0o600, flag: 'wx' });

@@ -1637,12 +1637,16 @@ test('invalid or cross-bound process metadata stays unverified without hiding va
   }
 });
 
-test('diagnostic blocked count includes routing blocks and counts combined block reasons once', async t => {
+test('diagnostic blocked count includes active routing blocks and omits completed queue dispositions', async t => {
   const h = setup(t); h.config.approvalUsers = ['ou_owner']; h.config.approvalChat = 'chat';
   const task = await h.launch();
   const routedBlock = h.interactions.receive(h.actor('Source routing rejected')); assert.ok('request' in routedBlock);
   h.admission.store.routed(routedBlock.request.id, false);
   const combined = h.interactions.receive(h.actor('Queued before uncertain outcome')); assert.ok('request' in combined);
+  const cancelled = h.interactions.receive(h.actor('Hub cancelled before grant')); assert.ok('request' in cancelled);
+  h.admission.store.rememberEvent(cancelled.request.id, 22);
+  h.admission.store.routed(cancelled.request.id, true);
+  h.admission.store.settleUnstartedSource(cancelled.request.id, 22, 5, 'cancelled');
   h.codex.exit(); await task.running;
   assert.equal(h.admission.store.reserve(combined.request.id, 2).kind, 'blocked'); h.admission.store.routed(combined.request.id, false);
   const guardBlock = h.interactions.receive(h.actor('Blocked after uncertain outcome')); assert.equal(guardBlock.status, 'blocked');
@@ -3669,4 +3673,93 @@ test('expiry preserves the existing reason when Hub routing already refused a bo
   h.interactions.receive(h.actor('/follow-ups'));
   await drain(h);
   assert.ok(h.sent.some(row => row.text.includes('任务未启动，请查看详情') && row.text.includes(refused.execution)));
+});
+
+test('a missing native owner stops appearing active after the startup grace and retains its guard', async t => {
+  const h = setup(t);
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const trigger = h.actor('Start a task with delayed owner publication');
+  const accepted = h.interactions.receive(trigger);
+  assert.ok('request' in accepted);
+  const grant = h.admission.store.reserve(accepted.request.id, 1);
+  assert.equal(grant.kind, 'start');
+  if (grant.kind !== 'start') throw new Error('Expected a native grant');
+  await h.native.poll(now + 29_999);
+  assert.equal(h.admission.store.execution(grant.permit.execution)?.status, 'active');
+  await h.native.poll(now + 30_000);
+  assert.equal(h.admission.store.execution(grant.permit.execution)?.status, 'unknown');
+  assert.equal(h.admission.store.drainStatus().guards, 1);
+  await assert.rejects(h.native.run(grant.permit), /launch authority/);
+  assert.equal(h.codex.calls.length, 0);
+  await drain(h);
+  assert.ok(h.sent.some(row => row.options?.replyTo === trigger.id && row.text.includes('结果尚未确认')));
+});
+
+test('a Hub-ended request leaves the actionable queue and reports one known unstarted result', async t => {
+  const h = setup(t);
+  h.config.approvalUsers = [h.admission.scope.operator];
+  h.config.approvalChat = h.admission.scope.chat;
+  const trigger = h.actor('Inspect fixture');
+  const accepted = h.admission.receive(trigger);
+  assert.ok('request' in accepted);
+  const store = h.admission.store;
+  store.rememberEvent(accepted.request.id, 9);
+  store.routed(accepted.request.id, true);
+  const worker = new PilotAdmission(h.admission.stateDirectory, h.admission.scope);
+  try { worker.store.settleUnstartedSource(accepted.request.id, 9, 4, 'cancelled'); }
+  finally { worker.close(); }
+  const transport = h.interactions.transport;
+  const projection = new DatabaseSync(join(h.admission.stateDirectory, 'transport/bridge.db'));
+  try {
+    projection.exec(`CREATE TRIGGER fail_hub_notice BEFORE INSERT ON outbox
+      WHEN instr(new.body,'没有取得执行授权') > 0 BEGIN SELECT RAISE(ABORT,'fixture outbox failure'); END`);
+    assert.throws(() => transport.admit(accepted.request), /fixture outbox failure/);
+    assert.equal(projection.prepare('SELECT 1 FROM projected_tasks WHERE execution=?').get(accepted.request.execution), undefined);
+    assert.equal(transport.state.hubTerminalNoticeProjected(accepted.request.execution), false);
+    projection.exec('DROP TRIGGER fail_hub_notice');
+    transport.admit(accepted.request);
+  } finally { projection.close(); }
+  assert.equal(store.drainStatus().queued, 0);
+  assert.equal(store.drainStatus().guards, 0);
+  const queue = h.actor('/queue');
+  const task = h.actor('/task ' + accepted.request.execution);
+  h.interactions.receive(queue);
+  h.interactions.receive(task);
+  assert.equal(h.interactions.receive(h.actor('/withdraw ' + accepted.request.execution)).status, 'rejected');
+  await drain(h);
+  assert.ok(h.sent.some(row => row.options?.replyTo === queue.id && row.text.includes('0 个')));
+  assert.ok(h.sent.some(row => row.options?.replyTo === task.id && row.text.includes('未启动，调度已结束')));
+  await h.restart(true);
+  await drain(h);
+  const results = h.sent.filter(row => row.options?.replyTo === trigger.id);
+  assert.equal(results.length, 1);
+  assert.match(results[0]!.text, /没有取得执行授权/);
+  assert.equal(h.codex.calls.length, 0);
+});
+
+test('a late owner denied at publication preserves the unknown execution and its guard', async t => {
+  const h = setup(t);
+  const accepted = h.admission.receive(h.actor('Start without publishing the owner yet'));
+  assert.ok('request' in accepted);
+  const grant = h.admission.store.reserve(accepted.request.id, 1);
+  if (grant.kind !== 'start') throw new Error('Expected a native grant');
+  const other = new PilotAdmission(h.admission.stateDirectory, h.admission.scope);
+  try {
+    const verify = h.admission.store.startableRequest.bind(h.admission.store);
+    let first = true;
+    t.mock.method(h.admission.store, 'startableRequest', (permit: typeof grant.permit) => {
+      const request = verify(permit);
+      if (first) {
+        first = false;
+        other.store.expireUnpublishedOwner(permit.execution, Date.now() + 30_000, () => true);
+      }
+      return request;
+    });
+    await assert.rejects(h.native.run(grant.permit), /launch authority/);
+    assert.equal(h.admission.store.execution(grant.permit.execution)?.status, 'unknown');
+    assert.equal(h.admission.store.drainStatus().guards, 1);
+    assert.equal(h.codex.calls.length, 0);
+    assert.throws(() => h.native.evidence(grant.permit.execution));
+  } finally { other.close(); }
 });

@@ -127,6 +127,28 @@ test('bounded repair continues the verified conversation with immutable journals
   assert.throws(() => archiveNativeEvidence(h.config.stateDirectory, rejected), /Unexpected/);
 });
 
+test('repair authority lost after owner publication cannot seal a zero-attempt report', async t => {
+  const h = setup(t);
+  const task = h.admit();
+  const probe = new PilotAdmission(h.config.stateDirectory, h.scope, 'workspace');
+  t.after(() => probe.close());
+  const confirm = h.admission.store.confirmOwnerPublication.bind(h.admission.store);
+  t.mock.method(h.admission.store, 'confirmOwnerPublication', (permit: typeof task.permit) => {
+    confirm(permit);
+    probe.store.ownerUnconfirmed(permit.execution);
+  });
+
+  await assert.rejects(h.native.run(task.permit), /no longer holds launch authority/);
+  assert.equal(h.codexes.length, 0);
+  assert.equal(h.admission.store.repairs.get(task.request.execution)?.attempts.length, 0);
+  assert.throws(() => h.native.evidence(task.request.execution), { code: 'ENOENT' });
+  assert.equal(h.admission.store.execution(task.request.execution)?.status, 'unknown');
+  assert.equal(h.admission.store.drainStatus().guards, 1);
+  probe.store.reconcileLocal('inspected-zero-attempt', task.request.execution, 'Confirmed fixture process and project effects');
+  assert.equal(h.admission.store.execution(task.request.execution)?.status, 'unknown');
+  assert.equal(h.admission.store.drainStatus().guards, 0);
+});
+
 test('repair is opt-in and already-pass, mixed failures and exhausted credit never create extra turns', async t => {
   const boundary = setup(t);
   assert.equal(boundary.admission.receiveVerification(message('Ordinary task', { chatType: 'p2p' }), 'task',

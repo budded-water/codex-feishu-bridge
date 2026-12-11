@@ -341,6 +341,34 @@ try {
     assert.ok(audit().filter(item => item.event === 'initialize').every(item => item.schedulerSecrets === false));
     assert.ok(audit().filter(item => ['thread/start', 'thread/resume'].includes(item.event)).every(item => item.workspaceMode === true));
     console.log('PASS: app-server loss, lost native start acknowledgement and owner-process loss retain project guards');
+
+    const currentRunner = env.HANDOFF_RUNNER;
+    await stopUp();
+    env.HANDOFF_RUNNER = join(root, 'test/fixtures/worker-lost-before-owner.mjs');
+    start(); await ready();
+    const beforePublication = audit().filter(item => item.event === 'turn/start').length;
+    const noOwner = await submit('loss-before-owner-publication', 'case-complete');
+    await until('Worker claims a permit without publishing an owner', () => admission.store.execution(noOwner.execution));
+    await settledHub();
+    assert.equal(existsSync(join(state, 'executions', noOwner.execution, 'native-owner.json')), false);
+    assert.equal(admission.store.execution(noOwner.execution).status, 'active');
+    await runtime.poll(Date.now() + 30_000);
+    assert.equal(admission.store.execution(noOwner.execution).status, 'unknown');
+    assert.equal(admission.store.unsettled()[0].id, noOwner.execution);
+    assert.equal(audit().filter(item => item.event === 'turn/start').length, beforePublication);
+    await interactions.flush();
+    ingress.reconcile(raw('inspect-pre-publication-loss', '/reconcile ' + noOwner.execution), {
+      execution: noOwner.execution, processSettled: true, effectsChecked: true,
+      reference: 'The isolated fixture ceased after grant and did not launch a native owner',
+    });
+    await stopUp();
+    env.HANDOFF_RUNNER = currentRunner;
+    start(); await ready();
+    const fresh = await submit('after-inspected-pre-publication-loss', 'case-complete');
+    assert.equal((await ended(fresh)).status, 'completed'); await settledHub();
+    assert.equal(audit().filter(item => item.event === 'turn/start').length, beforePublication + 1);
+    console.log('PASS: real Worker exits before owner publication, startup expiry preserves the guard, and inspected recovery permits one fresh turn');
+
   }
   for (let i = 0; i < 10; i++) await interactions.flush();
   assert.equal(new Set(deliveries.map(item => item.id)).size, deliveries.length, 'Delivered native UUID must not be recreated');

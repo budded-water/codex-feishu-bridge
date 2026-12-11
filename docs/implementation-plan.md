@@ -2,6 +2,8 @@
 
 The P1 code includes an opt-in, one-shot timer for owner-authorized work in an existing Codex conversation. Track isolated scheduler acceptance and real owner activation separately. [Deferred follow-up change](../openspec/changes/add-owner-deferred-followup/tasks.md)
 
+P1 reconciles terminal scheduler runs before grant and bounds the first native owner's startup. The [queue reconciliation change](../openspec/changes/reconcile-pilot-queue/tasks.md) tracks isolated fault coverage and deployment separately.
+
 Owner-private matter routing is merged, deployed to M6 and verified with real Feishu interaction. The [delivered specification](../openspec/specs/owner-matter-routing/spec.md) defines the contract, and the [live evidence](live-acceptance.md#2026-11-19-m6-owner-private-matter-routing) records the bounded acceptance. The follow-up refinement for short continuations and conflicting answer references is [deployed and verified in the M6 owner private chat](live-acceptance.md#2026-11-19-m6-matter-follow-up-rollout). Both choices resumed existing threads and the default selection was restored.
 
 [Natural topic creation](../openspec/changes/archive/2026-11-21-start-matters-from-chat/tasks.md) is deployed and verified in the managed M6 private chat. One-message creation, held-message selection, cross-topic quote and PR continuation and prior-message routing each have [live evidence](live-acceptance.md#2026-11-21-m6-natural-topic-routing).

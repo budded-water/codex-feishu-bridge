@@ -629,3 +629,70 @@ test('closed rollback retains named work and restores the legacy default thread'
     assert.equal(restored.remember(named), false);
   } finally { restored.close(); }
 });
+
+test('rollback requires the exact terminal notice and archives cancelled or expired repairs with no attempts', async t => {
+  const h = await fixture(t);
+  await stageHandoff(h.plan);
+  const admission = new PilotAdmission(h.plan.pilotDirectory, h.plan.scope);
+  admission.store.maintenance.resume();
+  const input = '/verify-repair fixture Review the fixture';
+  const selection = { profile: 'fixture', repair: true as const,
+    definition: { projectRoot: h.session.directory, projectId: 'fixture', suite: 'smoke', engineRoot: h.session.directory,
+      engineRevision: 'a'.repeat(40), cliHash: 'b'.repeat(64), libraryHash: 'c'.repeat(64), timeoutMs: 50_000,
+      policyFiles: {}, repair: { scenarios: ['home'], timeoutMs: 60_000 } },
+  };
+  const admitted = admission.receiveVerification({ ...h.message, id: 'queued-repair', text: input, chatType: 'p2p' }, 'Review the fixture', selection);
+  assert.ok('request' in admitted);
+  const store = admission.store;
+  store.rememberEvent(admitted.request.id, 5);
+  store.routed(admitted.request.id, true);
+  store.settleUnstartedSource(admitted.request.id, 5, 8, 'cancelled');
+  const request = store.request(admitted.request.id)!;
+  const repair = store.repairs.get(request.execution)!;
+  assert.equal(repair.status, 'incomplete');
+  assert.equal(repair.attempts.length, 0);
+  const expired = admission.receiveVerification({ ...h.message, id: 'unpublished-repair', text: input, chatType: 'p2p' }, 'Review the fixture', selection);
+  assert.ok('request' in expired);
+  store.rememberEvent(expired.request.id, 6);
+  store.routed(expired.request.id, true);
+  const grant = store.reserve(expired.request.id, 9);
+  if (grant.kind !== 'start') throw new Error('Expected a repair grant');
+  const codex = new ManagedFake();
+  const native = new NativeExecutions(admission, h.plan.config, () => codex);
+  await native.poll(Date.now() + 30_000);
+  await assert.rejects(native.run(grant.permit), /launch authority/);
+  assert.equal(codex.calls.length, 0);
+  assert.equal(store.execution(grant.permit.execution)?.status, 'unknown');
+  assert.equal(store.drainStatus().guards, 1);
+  const abandoned = store.repairs.get(grant.permit.execution)!;
+  assert.equal(abandoned.status, 'incomplete');
+  assert.equal(abandoned.attempts.length, 0);
+  store.reconcileLocal('inspect-unpublished-repair', grant.permit.execution, 'Verified fixture process and project effects');
+  assert.equal(store.drainStatus().guards, 0);
+  store.maintenance.quiesce();
+
+  const path = join(h.plan.pilotDirectory, 'transport');
+  const partial = new State(path);
+  partial.projectAssignedTask(admitted.request, 'pilot', h.session.directory, 'interrupted');
+  partial.projectAdmissionNotice(admitted.request, 'A generic admission notice has already been delivered');
+  partial.projectAssignedTask(expired.request, 'pilot', h.session.directory, 'unknown');
+  for (const pending of partial.pending()) partial.delivered(pending.id);
+  partial.feedbackFinished(request.execution);
+  partial.feedbackFinished(expired.request.execution);
+  partial.close(); admission.close();
+  await assert.rejects(rollbackHandoff(h.plan), /Committed Hub terminal notice has not been projected/);
+
+  const reopened = new PilotAdmission(h.plan.pilotDirectory, h.plan.scope);
+  const interactions = new PilotInteractions(reopened, h.plan.config, {
+    flush: async () => {}, diagnose: async () => ({ status: 'unavailable' }),
+  }, new NativeExecutions(reopened, h.plan.config), { send: async (_chat, _body, id) => 'fixture-' + id },
+    { addReaction: async () => 'reaction', findReaction: async () => undefined, removeReaction: async () => {} });
+  await interactions.transport.sync();
+  const notice = interactions.transport.state.pending().find(row => row.replyTo === request.message.id);
+  assert.ok(notice?.body.includes('没有取得执行授权'));
+  await interactions.flush();
+  await interactions.flush();
+  assert.equal(interactions.transport.state.drainStatus().outbox, 0);
+  await interactions.close(); reopened.close();
+  assert.equal((await rollbackHandoff(h.plan)).window, 'after-traffic');
+});

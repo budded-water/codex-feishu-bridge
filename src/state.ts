@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { Maintenance } from './maintenance.js';
 import { openPrivateDatabase } from './private-database.js';
-import { DEFERRED_ANCHOR_CHANGED, DEFERRED_WINDOW_EXPIRED, OWNER_WITHDRAWN, QUOTED_CONVERSATION_CHANGED, type RequestRecord, type ControlRecord } from './handoff/store.js';
+import { DEFERRED_ANCHOR_CHANGED, DEFERRED_WINDOW_EXPIRED, HUB_ENDED_UNSTARTED, OWNER_WITHDRAWN, QUOTED_CONVERSATION_CHANGED, type RequestRecord, type ControlRecord } from './handoff/store.js';
 import type { JournalProjection } from './handoff/journal.js';
 import type { VisualImage } from './handoff/visual-receipt.js';
 import { VisualReviewStore } from './handoff/visual-review-store.js';
@@ -171,7 +171,7 @@ export class State {
       this.taskStatus(request.execution, status);
       if (!['queued', 'running'].includes(status)) this.db.prepare("UPDATE approvals SET status='invalidated' WHERE task=? AND status='pending'").run(request.execution);
       if (fresh && request.blocked !== OWNER_WITHDRAWN && request.blocked !== QUOTED_CONVERSATION_CHANGED &&
-        request.blocked !== DEFERRED_ANCHOR_CHANGED && request.blocked !== DEFERRED_WINDOW_EXPIRED) {
+        request.blocked !== HUB_ENDED_UNSTARTED && request.blocked !== DEFERRED_ANCHOR_CHANGED && request.blocked !== DEFERRED_WINDOW_EXPIRED) {
         if (request.blocked) this.send(request.message.chat, '前一个任务的结果尚未确认，当前请求没有开始。请先核对实际结果。', { replyTo: request.message.id });
         else {
           this.db.prepare('INSERT INTO feedback(task,message,fallback) VALUES (?,?,?)')
@@ -180,6 +180,13 @@ export class State {
             const label = { opened: '已新建', continued: '已续接', accepted: '已收到' }[receipt.routing];
             this.send(request.message.chat, label + ' · ' + receipt.matter, { replyTo: request.message.id });
           }
+        }
+      }
+      if (request.blocked === HUB_ENDED_UNSTARTED) {
+        const id = randomUUID();
+        if (this.db.prepare('INSERT OR IGNORE INTO projected_control_notices VALUES (?,?,?)').run(request.execution, HUB_ENDED_UNSTARTED, id).changes) {
+          this.db.prepare('INSERT INTO outbox(id,chat,body,reply_to) VALUES (?,?,?,?)').run(id, request.message.chat,
+            'Auto Loop 已结束这次调度。该任务没有取得执行授权，本轮 Codex 未启动。', request.message.id);
         }
       }
     });
@@ -352,6 +359,11 @@ export class State {
       this.db.prepare("UPDATE projected_control_notices SET status='delivery-unconfirmed' WHERE id IN (" + expired + ')').run(now);
       this.db.prepare('DELETE FROM outbox WHERE id IN (' + expired + ')').run(now);
     });
+  }
+
+  hubTerminalNoticeProjected(execution: string): boolean {
+    return Boolean(this.db.prepare('SELECT 1 FROM projected_control_notices WHERE origin=? AND status=?')
+      .get(execution, HUB_ENDED_UNSTARTED));
   }
 
   projectAdmissionNotice(request: RequestRecord, body: string): void {

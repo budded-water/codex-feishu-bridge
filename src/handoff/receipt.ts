@@ -4,6 +4,7 @@ export function executionReceipt(status: string): string {
   if (status === 'withdrawn') return 'NOTHING: Owner withdrew this request before native execution; no model turn was started.';
   if (status === 'expired') return 'NOTHING: The deferred launch window elapsed before native execution.';
   if (status === 'stale') return 'NOTHING: The deferred follow-up anchor changed before native execution.';
+  if (status === 'hub-ended') return 'NOTHING: Auto Loop ended this assignment before native execution was granted.';
   const verification = status === 'verification_unknown';
   return (verification ? 'Native Codex completed; verification outcome or cleanup requires reconciliation; no automatic replay.'
     : 'Native execution requires reconciliation; no automatic replay.') + '\n\n```agent-autoloop\n' +

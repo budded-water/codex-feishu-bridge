@@ -6,6 +6,7 @@ import { loadConfig, type Config } from '../config.js';
 import { State } from '../state.js';
 import { ownerKey, record } from '../types.js';
 import { CODEX_VERSION } from '../codex/generated/version.js';
+import { HUB_ENDED_UNSTARTED } from './store.js';
 import { PilotAdmission, type PilotScope } from './gateway.js';
 import { NativeExecutions } from './native.js';
 import { recoveryNoticeTarget } from './recovery.js';
@@ -246,6 +247,9 @@ async function checkPilot(plan: MigrationPlan): Promise<void> {
       if (verification && ['planned', 'running'].includes(verification.phase)) throw new Error('Selected verification is unsettled');
       const repair = admission.store.repairs.get(request.execution);
       if (repair && !repair.status) throw new Error('Repair goal requires terminal attempt/process inspection before rollback');
+      if (request.blocked === HUB_ENDED_UNSTARTED && !transport.hubTerminalNoticeProjected(request.execution)) {
+        throw new Error('Committed Hub terminal notice has not been projected');
+      }
     }
     const checkpoints = database(join(plan.pilotDirectory, 'transport/bridge.db'), false, db => new Map(rows(db, 'projected_tasks')
       .map(row => [column(row, 'execution'), column(row, 'checkpoint')])));
