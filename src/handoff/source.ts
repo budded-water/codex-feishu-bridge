@@ -1,6 +1,6 @@
 import { record } from '../types.js';
 import { PilotAdmission, REQUEST_EVENT } from './gateway.js';
-import { HUB_ENDED_UNSTARTED, OWNER_WITHDRAWN, type Reservation, type Submission, type TerminalHubState } from './store.js';
+import { HUB_ENDED_UNSTARTED, unstartedReservation, type Reservation, type Submission, type TerminalHubState } from './store.js';
 
 export type HubDiagnostic = { status: 'verified'; state: 'queued' | 'claimed' | TerminalHubState } | { status: 'missing' | 'unavailable' | 'mismatch' };
 type SourceReceipt = { event: number; routed: string[]; paused: string[] };
@@ -89,8 +89,7 @@ export class SourceOutbox {
 
   private async confirm(submission: Submission): Promise<SourceOutcome> {
     const request = this.gateway.store.request(submission.request);
-    if (!request) throw new Error('Missing admitted request');
-    if (request.blocked === HUB_ENDED_UNSTARTED) throw new Error('Admitted request is no longer publishable');
+    if (!request || request.blocked === HUB_ENDED_UNSTARTED || unstartedReservation(request)) throw new Error('Admitted request is no longer publishable');
     if ((request.message.chatType === 'group' || request.message.imageKeys?.length || request.message.attachment) &&
       !this.gateway.store.reference(request.execution, request.message)) throw new Error('Message references have not been prepared');
     let event = submission.event;
@@ -118,10 +117,11 @@ export class SourceOutbox {
   private async reserve({ request, run }: ReturnType<PilotAdmission['assignment']>): Promise<Reservation> {
     const store = this.gateway.store;
     const submission = store.submission(request.id);
-    if (request.blocked === OWNER_WITHDRAWN) return { kind: 'withdrawn' };
-    const terminal = store.hubEndedAssignment(request.id, run);
-    if (terminal) return terminal;
-    if (request.blocked || submission?.status === 'blocked') return { kind: 'blocked' };
+    const unstarted = store.hubEndedAssignment(request.id, run) ?? unstartedReservation(request);
+    if (unstarted) return unstarted;
+    if (request.blocked || submission?.status === 'blocked') {
+      return unstartedReservation(store.request(request.id)) ?? { kind: 'blocked' };
+    }
     if (!submission) throw new Error('Assignment has no submission intent');
     try {
       const outcome = await this.confirm({ request: request.id, event: submission.event, attempts: submission.attempts });
@@ -129,9 +129,8 @@ export class SourceOutbox {
       return store.reserve(request.id, run);
     } catch (error) {
       // A request can close while the source call is in flight.
-      if (store.request(request.id)?.blocked === OWNER_WITHDRAWN) return { kind: 'withdrawn' };
-      const terminal = store.hubEndedAssignment(request.id, run);
-      if (terminal) return terminal;
+      const closed = store.hubEndedAssignment(request.id, run) ?? unstartedReservation(store.request(request.id));
+      if (closed) return closed;
       throw error;
     }
   }

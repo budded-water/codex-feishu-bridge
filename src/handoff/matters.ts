@@ -420,7 +420,7 @@ export class OwnerMatters {
   private startTopic(message: IncomingMessage, input: string, ref?: string): Admission {
     const address = this.admission.projectAddress(input);
     if (address?.outsidePilot) {
-      this.admission.store.retainRefusal(message, 'outside_pilot');
+      this.admission.store.retainReceipt(message, 'outside_pilot');
       return { status: 'rejected', reason: 'outside_pilot' };
     }
     const task = address?.input ?? input;

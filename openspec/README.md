@@ -41,6 +41,8 @@ The active [refund diagnosis supplement](changes/add-refund-diagnostic-companion
 
 ## Active P3 change
 
+[Owner-deferred follow-up](changes/add-owner-deferred-followup/proposal.md) defines a fixed Auto Loop wakeup and a single owner-authorized continuation in the original Codex conversation. The change retains separate isolated and live acceptance.
+
 [P1 queue reconciliation](changes/reconcile-pilot-queue/proposal.md) covers a terminal Hub run without a Bridge grant and a granted Worker that never publishes its owner.
 
 [Single-action visual merge](changes/add-single-action-visual-merge/proposal.md) adds a merge-only decision and a release question after confirmed merge.

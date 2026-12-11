@@ -24,6 +24,8 @@ This repository is the integration home. Autoloop is an external dependency, not
 
 The first integration must work through documented extension boundaries. If it needs a kernel change, record the precise missing contract and assess it before expanding scope; do not silently fork Autoloop.
 
+The first proactive slice uses one owner-deferred follow-up at a time per matter, with a fixed Auto Loop cron wakeup and the existing native assignment path. Monitoring-driven task creation remains a separately scoped policy and admission problem. [Deferred follow-ups](deferred-followups.md)
+
 ## Target responsibility boundaries
 
 ~~~mermaid
