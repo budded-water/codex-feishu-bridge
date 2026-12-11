@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { Maintenance } from './maintenance.js';
 import { openPrivateDatabase } from './private-database.js';
-import { OWNER_WITHDRAWN, QUOTED_CONVERSATION_CHANGED, type RequestRecord, type ControlRecord } from './handoff/store.js';
+import { HUB_ENDED_UNSTARTED, OWNER_WITHDRAWN, QUOTED_CONVERSATION_CHANGED, type RequestRecord, type ControlRecord } from './handoff/store.js';
 import type { JournalProjection } from './handoff/journal.js';
 import type { VisualImage } from './handoff/visual-receipt.js';
 import { VisualReviewStore } from './handoff/visual-review-store.js';
@@ -167,7 +167,7 @@ export class State {
         .run(request.execution, request.conversation, request.input, status, request.message.id, Date.now(), JSON.stringify(request.message));
       this.taskStatus(request.execution, status);
       if (!['queued', 'running'].includes(status)) this.db.prepare("UPDATE approvals SET status='invalidated' WHERE task=? AND status='pending'").run(request.execution);
-      if (fresh && request.blocked !== OWNER_WITHDRAWN && request.blocked !== QUOTED_CONVERSATION_CHANGED) {
+      if (fresh && request.blocked !== OWNER_WITHDRAWN && request.blocked !== QUOTED_CONVERSATION_CHANGED && request.blocked !== HUB_ENDED_UNSTARTED) {
         if (request.blocked) this.send(request.message.chat, '前一个任务的结果尚未确认，当前请求没有开始。请先核对实际结果。', { replyTo: request.message.id });
         else {
           this.db.prepare('INSERT INTO feedback(task,message,fallback) VALUES (?,?,?)')

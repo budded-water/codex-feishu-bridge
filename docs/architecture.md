@@ -27,6 +27,8 @@ Owner-private delivery checkpoints retain one evidence reference per completed e
 
 The deployed Worker adapter lives at [integrations/autoloop/bridge-native/agent.ts](../integrations/autoloop/bridge-native/agent.ts) and is installed as `plugins/bridge-native/agent.ts` under the Autoloop home. The integration verifiers use that same source and the [tracked upstream pin](../experiments/autoloop/source.json).
 
+Scheduled requests without a native grant get a bounded GET-only check of the retained source event. When the exact Hub run has ended, admission records the run and terminal state and removes the unstarted request from the actionable queue. An active grant without an owner marker moves to an uncertain outcome after the startup window and retains its project guard. A late owner checks the grant under the same admission lock before launching. [Queue reconciliation](../openspec/changes/reconcile-pilot-queue/proposal.md)
+
 ## Goal and boundary
 
 The standalone [SLS refund observer](sls-refund-observer.md) reads a configured alert rule and sanitized service evidence into an independent SQLite incident ledger. Its CLI and optional managed gateway share bounded SLS reads. The opt-in SMQ intake records scoped firing notifications and observation intent before acknowledgment. Idle queue responses leave SLS untouched. The gateway projects each incident into one owner-private matter using the existing durable card outbox. A confirmed owner reply enters ordinary admission and uses that matter’s native thread. Scheduled cycles do not submit requests. See the [managed refund contract](../openspec/specs/sls-refund-matters/spec.md) and [M6 acceptance](live-acceptance.md#2026-11-19-m6-sls-refund-subscription).

@@ -3292,3 +3292,51 @@ test('unavailable SLS evidence does not block the next durable SMQ firing', asyn
   assert.equal(h.admission.store.requests().length, 0);
   await monitor.close();
 });
+
+test('a missing native owner stops appearing active after the startup grace and retains its guard', async t => {
+  const h = setup(t);
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const trigger = h.actor('Start a task with delayed owner publication');
+  const accepted = h.interactions.receive(trigger);
+  assert.ok('request' in accepted);
+  const grant = h.admission.store.reserve(accepted.request.id, 1);
+  assert.equal(grant.kind, 'start');
+  if (grant.kind !== 'start') throw new Error('Expected a native grant');
+  await h.native.poll(now + 29_999);
+  assert.equal(h.admission.store.execution(grant.permit.execution)?.status, 'active');
+  await h.native.poll(now + 30_000);
+  assert.equal(h.admission.store.execution(grant.permit.execution)?.status, 'unknown');
+  assert.equal(h.admission.store.drainStatus().guards, 1);
+  await assert.rejects(h.native.run(grant.permit), /launch authority/);
+  assert.equal(h.codex.calls.length, 0);
+  await drain(h);
+  assert.ok(h.sent.some(row => row.options?.replyTo === trigger.id && row.text.includes('结果尚未确认')));
+});
+
+test('a Hub-ended request leaves the actionable queue and reports one known unstarted result', async t => {
+  const h = setup(t);
+  h.config.approvalUsers = [h.admission.scope.operator];
+  h.config.approvalChat = h.admission.scope.chat;
+  const trigger = h.actor('Inspect fixture');
+  const accepted = h.interactions.receive(trigger);
+  assert.ok('request' in accepted);
+  const store = h.admission.store;
+  store.rememberEvent(accepted.request.id, 9);
+  store.routed(accepted.request.id, true);
+  store.settleUnstartedSource(accepted.request.id, 9, 4, 'cancelled');
+  assert.equal(store.drainStatus().queued, 0);
+  assert.equal(store.drainStatus().guards, 0);
+  const queue = h.actor('/queue');
+  const task = h.actor('/task ' + accepted.request.execution);
+  h.interactions.receive(queue);
+  h.interactions.receive(task);
+  assert.equal(h.interactions.receive(h.actor('/withdraw ' + accepted.request.execution)).status, 'rejected');
+  await drain(h);
+  assert.ok(h.sent.some(row => row.options?.replyTo === queue.id && row.text.includes('0 个')));
+  assert.ok(h.sent.some(row => row.options?.replyTo === task.id && row.text.includes('未启动，调度已结束')));
+  await h.restart(true);
+  await drain(h);
+  assert.equal(h.sent.filter(row => row.options?.replyTo === trigger.id && row.text.includes('没有取得执行授权')).length, 1);
+  assert.equal(h.codex.calls.length, 0);
+});

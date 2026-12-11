@@ -76,7 +76,7 @@ async function main(): Promise<void> {
       try { report = runtime.apply(grant.execution.id); } catch { /* Retain an unresolved existing execution. */ }
     }
     clearInterval(progress);
-    let status = grant.kind === 'withdrawn' ? 'withdrawn' : report?.outcome.status ?? 'unknown';
+    let status = grant.kind === 'withdrawn' || grant.kind === 'hub-ended' ? grant.kind : report?.outcome.status ?? 'unknown';
     if (report && (gateway.store.verification(report.permit.execution)?.phase === 'unknown' || gateway.store.repairs.get(report.permit.execution)?.status === 'unknown')) {
       status = report.outcome.status === 'completed' ? 'verification_unknown' : 'unknown';
     }

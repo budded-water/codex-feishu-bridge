@@ -41,6 +41,8 @@ The active [refund diagnosis supplement](changes/add-refund-diagnostic-companion
 
 ## Active P3 change
 
+[P1 queue reconciliation](changes/reconcile-pilot-queue/proposal.md) covers a terminal Hub run without a Bridge grant and a granted Worker that never publishes its owner.
+
 [Single-action visual merge](changes/add-single-action-visual-merge/proposal.md) adds a merge-only decision and a release question after confirmed merge.
 
 [Web screenshot review receipts](changes/add-web-visual-receipts/proposal.md) extend the existing owner-private visual acceptance card to operator-selected candidate screenshots.

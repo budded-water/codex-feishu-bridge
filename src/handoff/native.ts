@@ -164,14 +164,16 @@ export class NativeExecutions {
     return recovered;
   }
 
-  async poll(): Promise<void> {
+  async poll(now = Date.now()): Promise<void> {
     for (const execution of this.gateway.store.unsettled()) {
       try { this.apply(execution.id); continue; } catch { /* A running owner has no sealed checkpoint yet. */ }
-      try {
-        lstatSync(join(this.folder(execution.id), ownerFile));
-      } catch (error) {
-        // A newly granted worker may not have published its owner yet. Strict boot recovery remains explicit.
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      const ownerMissing = () => {
+        try { lstatSync(join(this.folder(execution.id), ownerFile)); return false; }
+        catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT'; }
+      };
+      if (ownerMissing()) {
+        this.gateway.store.expireUnpublishedOwner(execution.id, now, ownerMissing);
+        continue;
       }
       try { await this.inspect(execution.id); }
       catch { this.recoverReferences(execution.id); this.gateway.store.ownerUnconfirmed(execution.id); }
@@ -497,7 +499,7 @@ class NativeOwner {
       writeFileSync(join(this.folder, ownerFile), JSON.stringify(marker), { mode: 0o600, flag: 'wx' });
       if (checkStart && await checkStart()) return;
       if (this.stopping) return;
-      this.gateway.store.startableRequest(this.permit);
+      this.gateway.store.confirmOwnerPublication(this.permit);
       await this.codex.start();
       if (this.stopping) return;
       this.gateway.store.startableRequest(this.permit);

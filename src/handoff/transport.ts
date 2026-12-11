@@ -8,14 +8,14 @@ import { Outbox, type Sender } from '../outbox.js';
 import { Feedback, type ReactionPort } from '../feedback.js';
 import type { PilotAdmission } from './gateway.js';
 import type { NativeExecutions } from './native.js';
-import { OWNER_WITHDRAWN, QUOTED_CONVERSATION_CHANGED, type RequestRecord } from './store.js';
+import { HUB_ENDED_UNSTARTED, OWNER_WITHDRAWN, QUOTED_CONVERSATION_CHANGED, type RequestRecord } from './store.js';
 import { verificationText } from './verification-view.js';
 import { repairText } from './repair-view.js';
 import { ownerKey, type IncomingMessage } from '../types.js';
 import { DEFAULT_MATTER_TITLE } from './matter-store.js';
 import { pendingAttachmentRetirements, openHandoffReader, unprojectedAttachmentReceipts, unprojectedTaskReplyNotices } from './read-only.js';
 
-const projectedStatus = `CASE WHEN r.blocked=? THEN 'interrupted'
+const projectedStatus = `CASE WHEN r.blocked IN (?,'${HUB_ENDED_UNSTARTED}') THEN 'interrupted'
   WHEN r.blocked IS NOT NULL OR s.status='blocked' THEN 'unknown'
   WHEN e.status='active' THEN 'running' ELSE COALESCE(e.status,'queued') END`;
 
@@ -47,9 +47,12 @@ export class HandoffTransport {
     const routing = !matter ? undefined : store.matters.openedWith(request.message, request.conversation) ? 'opened'
       : store.conversationThread(request.conversation) ? 'continued' : 'accepted';
     this.state.projectAssignedTask(request, this.gateway.scope.pilot, this.gateway.directory,
-      withdrawn ? 'interrupted' : request.blocked || unscheduled ? 'unknown' : execution?.status === 'active' ? 'running' : execution?.status ?? 'queued',
+      withdrawn || request.blocked === HUB_ENDED_UNSTARTED ? 'interrupted' : request.blocked || unscheduled ? 'unknown' : execution?.status === 'active' ? 'running' : execution?.status ?? 'queued',
       matter && routing ? { matter, followup: reply?.followup === request.id, routing } : undefined);
-    if (request.blocked === QUOTED_CONVERSATION_CHANGED) this.state.projectAdmissionNotice(request, '原任务的会话在等待期间发生变化，追问未启动。请重新说明需要处理的事项。');
+    if (request.blocked === HUB_ENDED_UNSTARTED) {
+      this.state.projectAdmissionNotice(request, 'Auto Loop 已结束这次调度。该任务没有取得执行授权，也没有启动。');
+    }
+    else if (request.blocked === QUOTED_CONVERSATION_CHANGED) this.state.projectAdmissionNotice(request, '原任务的会话在等待期间发生变化，追问未启动。请重新说明需要处理的事项。');
     else if (unscheduled && !withdrawn) this.state.projectAdmissionNotice(request, '请求已保存，但没有进入预期的调度规则，当前没有开始执行。请部署者检查路由配置；不会换一个编号自动重发。');
   }
 

@@ -77,6 +77,7 @@ export class RepairOwner {
     try {
       writeFileSync(join(this.folder, 'native-owner.json'), JSON.stringify({ version: 2, binding: this.binding, permit: this.permit,
         socket: channel.path, pid: process.pid }), { mode: 0o600, flag: 'wx' });
+      this.gateway.store.confirmOwnerPublication(this.permit);
       timer = setInterval(() => {
         if (this.goal().stop || Date.now() >= this.goal().deadline) void this.stop().catch(() => {});
       }, 25);
