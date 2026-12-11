@@ -8,6 +8,7 @@ The Bridge SHALL timestamp the native grant and allow up to 30 seconds for its o
 
 - **WHEN** a grant has exceeded its startup window and its owner marker is still absent
 - **THEN** the Bridge SHALL retain the existing grant and project protection with outcome unknown
+- **AND** a late owner denied at publication SHALL create zero native turns and SHALL preserve the inspected recovery requirement
 - **AND** subsequent work SHALL require the existing inspected recovery when effects remain uncertain
 
 ### Requirement: Exact terminal Hub reconciliation before grant
@@ -19,6 +20,8 @@ The gateway SHALL inspect scheduled requests using the retained authenticated so
 - **WHEN** the matching Hub run is terminal and the request has no native grant
 - **THEN** the request SHALL leave the actionable queue and retain its original event, run and terminal disposition for history
 - **AND** later deliveries or assignments SHALL create zero native turns for that request
+- **AND** an unstarted verification or repair SHALL be closed with zero verification or repair runs
+- **AND** rollback SHALL preserve the committed owner notice
 
 #### Scenario: A grant races with the terminal observation
 

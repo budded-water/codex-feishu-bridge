@@ -714,6 +714,7 @@ export class AdmissionStore {
       this.db.prepare("UPDATE submissions SET status='blocked',problem=?,terminal_state=? WHERE request=?")
         .run(HUB_ENDED_UNSTARTED, terminal, requestId);
       this.db.prepare("UPDATE verifications SET phase='skipped' WHERE execution=? AND phase='planned'").run(request.execution);
+      this.repairs.closeUnstarted(request.execution, 'Hub ended the assignment before native execution was granted');
     });
   }
 

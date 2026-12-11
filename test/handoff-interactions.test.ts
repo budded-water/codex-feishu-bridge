@@ -3319,12 +3319,20 @@ test('a Hub-ended request leaves the actionable queue and reports one known unst
   h.config.approvalUsers = [h.admission.scope.operator];
   h.config.approvalChat = h.admission.scope.chat;
   const trigger = h.actor('Inspect fixture');
-  const accepted = h.interactions.receive(trigger);
+  const accepted = h.admission.receive(trigger);
   assert.ok('request' in accepted);
   const store = h.admission.store;
   store.rememberEvent(accepted.request.id, 9);
   store.routed(accepted.request.id, true);
   store.settleUnstartedSource(accepted.request.id, 9, 4, 'cancelled');
+  const transport = h.interactions.transport;
+  const failingNotice = t.mock.method(transport.state, 'projectAdmissionNotice', () => { throw Error('fixture outbox failure'); });
+  await assert.rejects(transport.sync(), /fixture outbox failure/);
+  failingNotice.mock.restore();
+  const projection = new DatabaseSync(join(h.admission.stateDirectory, 'transport/bridge.db'), { readOnly: true });
+  try {
+    assert.equal(projection.prepare('SELECT 1 FROM projected_tasks WHERE execution=?').get(accepted.request.execution), undefined);
+  } finally { projection.close(); }
   assert.equal(store.drainStatus().queued, 0);
   assert.equal(store.drainStatus().guards, 0);
   const queue = h.actor('/queue');
@@ -3339,4 +3347,30 @@ test('a Hub-ended request leaves the actionable queue and reports one known unst
   await drain(h);
   assert.equal(h.sent.filter(row => row.options?.replyTo === trigger.id && row.text.includes('没有取得执行授权')).length, 1);
   assert.equal(h.codex.calls.length, 0);
+});
+
+test('a late owner denied at publication preserves the unknown execution and its guard', async t => {
+  const h = setup(t);
+  const accepted = h.admission.receive(h.actor('Start without publishing the owner yet'));
+  assert.ok('request' in accepted);
+  const grant = h.admission.store.reserve(accepted.request.id, 1);
+  if (grant.kind !== 'start') throw new Error('Expected a native grant');
+  const other = new PilotAdmission(h.admission.stateDirectory, h.admission.scope);
+  try {
+    const verify = h.admission.store.startableRequest.bind(h.admission.store);
+    let first = true;
+    t.mock.method(h.admission.store, 'startableRequest', (permit: typeof grant.permit) => {
+      const request = verify(permit);
+      if (first) {
+        first = false;
+        other.store.expireUnpublishedOwner(permit.execution, Date.now() + 30_000, () => true);
+      }
+      return request;
+    });
+    await assert.rejects(h.native.run(grant.permit), /launch authority/);
+    assert.equal(h.admission.store.execution(grant.permit.execution)?.status, 'unknown');
+    assert.equal(h.admission.store.drainStatus().guards, 1);
+    assert.equal(h.codex.calls.length, 0);
+    assert.throws(() => h.native.evidence(grant.permit.execution));
+  } finally { other.close(); }
 });

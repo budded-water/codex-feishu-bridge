@@ -497,9 +497,15 @@ class NativeOwner {
     const marker: Owner = { version: 1, binding: binding(this.gateway, this.request), permit: this.permit, socket: channel.path, pid: process.pid };
     try {
       writeFileSync(join(this.folder, ownerFile), JSON.stringify(marker), { mode: 0o600, flag: 'wx' });
+      this.gateway.store.confirmOwnerPublication(this.permit);
+    } catch (error) {
+      await channel.close();
+      throw error;
+    }
+    try {
       if (checkStart && await checkStart()) return;
       if (this.stopping) return;
-      this.gateway.store.confirmOwnerPublication(this.permit);
+      this.gateway.store.startableRequest(this.permit);
       await this.codex.start();
       if (this.stopping) return;
       this.gateway.store.startableRequest(this.permit);

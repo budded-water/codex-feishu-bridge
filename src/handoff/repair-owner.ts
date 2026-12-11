@@ -73,11 +73,16 @@ export class RepairOwner {
       if (incoming.op !== undefined || incoming.message !== undefined) throw new Error('Unrecognized owner operation');
       return this.snapshot();
     });
-    let timer: NodeJS.Timeout | undefined;
     try {
       writeFileSync(join(this.folder, 'native-owner.json'), JSON.stringify({ version: 2, binding: this.binding, permit: this.permit,
         socket: channel.path, pid: process.pid }), { mode: 0o600, flag: 'wx' });
       this.gateway.store.confirmOwnerPublication(this.permit);
+    } catch (error) {
+      await channel.close();
+      throw error;
+    }
+    let timer: NodeJS.Timeout | undefined;
+    try {
       timer = setInterval(() => {
         if (this.goal().stop || Date.now() >= this.goal().deadline) void this.stop().catch(() => {});
       }, 25);

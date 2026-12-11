@@ -624,3 +624,39 @@ test('closed rollback retains named work and restores the legacy default thread'
     assert.equal(restored.remember(named), false);
   } finally { restored.close(); }
 });
+
+test('rollback drains the Hub terminal notice and archives an unstarted repair with no attempts', async t => {
+  const h = await fixture(t);
+  await stageHandoff(h.plan);
+  const admission = new PilotAdmission(h.plan.pilotDirectory, h.plan.scope);
+  admission.store.maintenance.resume();
+  const input = '/verify-repair fixture Review the fixture';
+  const admitted = admission.receiveVerification({ ...h.message, id: 'queued-repair', text: input, chatType: 'p2p' }, 'Review the fixture', {
+    profile: 'fixture', repair: true,
+    definition: { projectRoot: h.session.directory, projectId: 'fixture', suite: 'smoke', engineRoot: h.session.directory,
+      engineRevision: 'a'.repeat(40), cliHash: 'b'.repeat(64), libraryHash: 'c'.repeat(64), timeoutMs: 50_000,
+      policyFiles: {}, repair: { scenarios: ['home'], timeoutMs: 60_000 } },
+  });
+  assert.ok('request' in admitted);
+  const store = admission.store;
+  store.rememberEvent(admitted.request.id, 5);
+  store.routed(admitted.request.id, true);
+  store.settleUnstartedSource(admitted.request.id, 5, 8, 'cancelled');
+  const request = store.request(admitted.request.id)!;
+  const repair = store.repairs.get(request.execution)!;
+  assert.equal(repair.status, 'incomplete');
+  assert.equal(repair.attempts.length, 0);
+  store.maintenance.quiesce();
+  const path = join(h.plan.pilotDirectory, 'transport');
+  const partial = new State(path);
+  partial.projectAssignedTask(request, 'pilot', h.session.directory, 'interrupted');
+  partial.close(); admission.close();
+  await assert.rejects(rollbackHandoff(h.plan), /Committed Hub terminal notice has not been projected/);
+
+  const recovered = new State(path);
+  recovered.projectAdmissionNotice(request, 'The verified Hub run ended before a native grant');
+  const notice = recovered.pending()[0]!;
+  recovered.delivered(notice.id, 'confirmed-hub-notice');
+  recovered.close();
+  assert.equal((await rollbackHandoff(h.plan)).window, 'after-traffic');
+});

@@ -158,7 +158,7 @@ export class State {
   }
 
   projectAssignedTask(request: RequestRecord, project: string, directory: string, status: string,
-    receipt?: { matter: string; followup: boolean; routing: 'opened' | 'continued' | 'accepted' }): void {
+    receipt?: { matter: string; followup: boolean; routing: 'opened' | 'continued' | 'accepted' }, admissionNotice?: string): void {
     this.transaction(() => {
       this.db.prepare('INSERT OR IGNORE INTO sessions(id,owner,tenant,user,chat,project,directory) VALUES (?,?,?,?,?,?,?)')
         .run(request.conversation, ownerKey(request.message), request.message.tenant, request.message.user, request.message.chat, project, directory);
@@ -178,6 +178,7 @@ export class State {
           }
         }
       }
+      if (admissionNotice) this.projectAdmissionNotice(request, admissionNotice);
     });
   }
 
@@ -347,12 +348,17 @@ export class State {
     });
   }
 
+  admissionNoticeProjected(execution: string): boolean {
+    return Boolean(this.db.prepare('SELECT 1 FROM projected_tasks WHERE execution=? AND notified=1').get(execution));
+  }
+
   projectAdmissionNotice(request: RequestRecord, body: string): void {
-    this.transaction(() => {
+    const record = () => {
       if (this.db.prepare('UPDATE projected_tasks SET notified=1 WHERE execution=? AND notified=0').run(request.execution).changes) {
         this.send(request.message.chat, body, { replyTo: request.message.id });
       }
-    });
+    };
+    if (this.db.isTransaction) record(); else this.transaction(record);
   }
 
   projectedDelivery(id: string): { execution: string; live: number } | undefined {
