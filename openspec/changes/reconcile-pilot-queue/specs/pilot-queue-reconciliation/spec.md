@@ -10,6 +10,7 @@ The Bridge SHALL timestamp the native grant and allow up to 30 seconds for its o
 - **THEN** the Bridge SHALL retain the existing grant and project protection with outcome unknown
 - **AND** a late owner denied at publication SHALL create zero native turns and SHALL preserve the inspected recovery requirement
 - **AND** a repair goal with zero attempts SHALL close without consuming an attempt or releasing the guard
+- **AND** publishing a zero-attempt repair checkpoint SHALL require current launch authority after reading the goal
 - **AND** subsequent work SHALL require the existing inspected recovery when effects remain uncertain
 
 ### Requirement: Exact terminal Hub reconciliation before grant
@@ -20,6 +21,7 @@ The gateway SHALL inspect scheduled requests using the retained authenticated so
 
 - **WHEN** the matching Hub run is terminal and the request has no native grant
 - **THEN** the request SHALL leave the actionable queue and retain its original event, run and terminal disposition for history
+- **AND** recovery diagnostics SHALL exclude that history from remaining blocked work
 - **AND** later deliveries or assignments SHALL create zero native turns for that request
 - **AND** an unstarted verification or repair SHALL be closed with zero verification or repair runs
 - **AND** the terminal task projection and its specific owner notice SHALL commit atomically

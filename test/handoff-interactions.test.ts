@@ -1636,12 +1636,16 @@ test('invalid or cross-bound process metadata stays unverified without hiding va
   }
 });
 
-test('diagnostic blocked count includes routing blocks and counts combined block reasons once', async t => {
+test('diagnostic blocked count includes active routing blocks and omits completed queue dispositions', async t => {
   const h = setup(t); h.config.approvalUsers = ['ou_owner']; h.config.approvalChat = 'chat';
   const task = await h.launch();
   const routedBlock = h.interactions.receive(h.actor('Source routing rejected')); assert.ok('request' in routedBlock);
   h.admission.store.routed(routedBlock.request.id, false);
   const combined = h.interactions.receive(h.actor('Queued before uncertain outcome')); assert.ok('request' in combined);
+  const cancelled = h.interactions.receive(h.actor('Hub cancelled before grant')); assert.ok('request' in cancelled);
+  h.admission.store.rememberEvent(cancelled.request.id, 22);
+  h.admission.store.routed(cancelled.request.id, true);
+  h.admission.store.settleUnstartedSource(cancelled.request.id, 22, 5, 'cancelled');
   h.codex.exit(); await task.running;
   assert.equal(h.admission.store.reserve(combined.request.id, 2).kind, 'blocked'); h.admission.store.routed(combined.request.id, false);
   const guardBlock = h.interactions.receive(h.actor('Blocked after uncertain outcome')); assert.equal(guardBlock.status, 'blocked');
