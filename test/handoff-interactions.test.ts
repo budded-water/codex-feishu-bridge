@@ -3324,14 +3324,19 @@ test('a Hub-ended request leaves the actionable queue and reports one known unst
   const store = h.admission.store;
   store.rememberEvent(accepted.request.id, 9);
   store.routed(accepted.request.id, true);
-  store.settleUnstartedSource(accepted.request.id, 9, 4, 'cancelled');
+  const worker = new PilotAdmission(h.admission.stateDirectory, h.admission.scope);
+  try { worker.store.settleUnstartedSource(accepted.request.id, 9, 4, 'cancelled'); }
+  finally { worker.close(); }
   const transport = h.interactions.transport;
-  const failingNotice = t.mock.method(transport.state, 'projectAdmissionNotice', () => { throw Error('fixture outbox failure'); });
-  await assert.rejects(transport.sync(), /fixture outbox failure/);
-  failingNotice.mock.restore();
-  const projection = new DatabaseSync(join(h.admission.stateDirectory, 'transport/bridge.db'), { readOnly: true });
+  const projection = new DatabaseSync(join(h.admission.stateDirectory, 'transport/bridge.db'));
   try {
+    projection.exec(`CREATE TRIGGER fail_hub_notice BEFORE INSERT ON outbox
+      WHEN instr(new.body,'没有取得执行授权') > 0 BEGIN SELECT RAISE(ABORT,'fixture outbox failure'); END`);
+    assert.throws(() => transport.admit(accepted.request), /fixture outbox failure/);
     assert.equal(projection.prepare('SELECT 1 FROM projected_tasks WHERE execution=?').get(accepted.request.execution), undefined);
+    assert.equal(transport.state.hubTerminalNoticeProjected(accepted.request.execution), false);
+    projection.exec('DROP TRIGGER fail_hub_notice');
+    transport.admit(accepted.request);
   } finally { projection.close(); }
   assert.equal(store.drainStatus().queued, 0);
   assert.equal(store.drainStatus().guards, 0);
@@ -3345,7 +3350,9 @@ test('a Hub-ended request leaves the actionable queue and reports one known unst
   assert.ok(h.sent.some(row => row.options?.replyTo === task.id && row.text.includes('未启动，调度已结束')));
   await h.restart(true);
   await drain(h);
-  assert.equal(h.sent.filter(row => row.options?.replyTo === trigger.id && row.text.includes('没有取得执行授权')).length, 1);
+  const results = h.sent.filter(row => row.options?.replyTo === trigger.id);
+  assert.equal(results.length, 1);
+  assert.match(results[0]!.text, /没有取得执行授权/);
   assert.equal(h.codex.calls.length, 0);
 });
 

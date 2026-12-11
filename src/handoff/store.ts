@@ -676,6 +676,14 @@ export class AdmissionStore {
       { status: 'pending' | 'scheduled' | 'blocked'; event: number | null; attempts: number; problem: string | null; terminal_state: TerminalHubState | null } | undefined;
   }
 
+  projectionDisposition(request: string) {
+    const row = this.db.prepare(`SELECT r.blocked, COALESCE(s.status='blocked',0) AS unscheduled, e.status AS execution
+      FROM requests r LEFT JOIN submissions s ON s.request=r.id LEFT JOIN executions e ON e.id=r.execution WHERE r.id=?`).get(request) as
+      { blocked: string | null; unscheduled: number; execution: ExecutionRecord['status'] | null } | undefined;
+    if (!row) throw new Error('Unknown request for transport projection');
+    return row;
+  }
+
   rememberEvent(request: string, event: number): void {
     const current = this.submission(request);
     if (!current || (current.event !== null && current.event !== event)) throw new Error('Source event identity changed');
@@ -834,7 +842,10 @@ export class AdmissionStore {
   }
 
   ownerUnconfirmed(execution: string): void {
-    this.db.prepare("UPDATE executions SET status='unknown',problem='owner_unreachable' WHERE id=? AND status='active' AND EXISTS(SELECT 1 FROM guards WHERE guards.execution=executions.id)").run(execution);
+    this.transaction(() => {
+      const revoked = this.db.prepare("UPDATE executions SET status='unknown',problem='owner_unreachable' WHERE id=? AND status='active' AND EXISTS(SELECT 1 FROM guards WHERE guards.execution=executions.id)").run(execution);
+      if (revoked.changes) this.repairs.closeUnstarted(execution, 'Native owner became unconfirmed before the first repair attempt');
+    });
   }
 
   uncertain(permit: Permit, problem: string): ExecutionRecord {

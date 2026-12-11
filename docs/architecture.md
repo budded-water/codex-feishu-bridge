@@ -27,7 +27,7 @@ Owner-private delivery checkpoints retain one evidence reference per completed e
 
 The deployed Worker adapter lives at [integrations/autoloop/bridge-native/agent.ts](../integrations/autoloop/bridge-native/agent.ts) and is installed as `plugins/bridge-native/agent.ts` under the Autoloop home. The integration verifiers use that same source and the [tracked upstream pin](../experiments/autoloop/source.json).
 
-Scheduled requests without a native grant get a bounded GET-only check of the retained source event. When the exact Hub run has ended, admission records the run and terminal state and removes the unstarted request from the actionable queue. An active grant without an owner marker moves to an uncertain outcome after the startup window and retains its project guard. A late owner checks the grant under the same admission lock before launching. [Queue reconciliation](../openspec/changes/reconcile-pilot-queue/proposal.md)
+Scheduled requests without a native grant get a bounded GET-only check of the retained source event. When the exact Hub run has ended, admission records the run and terminal state and removes the unstarted request from the actionable queue. The terminal task and its specific receipt commit together in transport. An active grant without an owner marker moves to an uncertain outcome after the startup window and retains its project guard. A zero-attempt repair closes without releasing that guard. A late owner checks the grant under the same admission lock before launching. [Queue reconciliation](../openspec/changes/reconcile-pilot-queue/proposal.md)
 
 ## Goal and boundary
 
