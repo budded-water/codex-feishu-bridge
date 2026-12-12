@@ -10,6 +10,11 @@ The observer SHALL report verified fault evidence from the current incident even
 - **THEN** the observer SHALL make the known fault and its sample time available to the gateway
 - **AND** the recovery assessment SHALL continue to require evidence after the latest firing
 
+#### Scenario: The final healthy sample alone cannot confirm recovery
+
+- **WHEN** the final observation is healthy and the incident still lacks sufficient evidence after the latest firing
+- **THEN** the observer SHALL include any eligible fault evidence from the final read in the human handoff
+
 #### Scenario: Channel-specific query counts are absent or inconsistent
 
 - **WHEN** the recovery sample has optional channel counts whose sum or identity cannot be validated
@@ -33,3 +38,4 @@ The observer SHALL report verified fault evidence from the current incident even
 
 - **WHEN** the earlier follow-up lacks recorded coverage of its backlog or recovery batches
 - **THEN** that follow-up SHALL remain historical evidence and SHALL NOT satisfy the new two-batch closure check
+- **AND** its individually validated samples within a retained read window MAY contradict a later batch
