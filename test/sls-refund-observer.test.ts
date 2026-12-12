@@ -305,6 +305,27 @@ test('closure and historical diagnoses use all observed terminal signatures', as
   });
 });
 
+test('verified later channel counts are not copied into a legacy observation', t => {
+  const observer = setup(t).open();
+  const recovery = (at: number, total: number, byChannel?: { wechat_pay: { unavailable: number } }) =>
+    readEvidence(response([{ __time__: String(at), content: JSON.stringify({
+      event: 'merchant_refund_recovery', scope: 'managed:local_product_order:native_case_refunds',
+      run_id: 'earlier-run', outcome: 'degraded', query_errors: total, deferred: 0, query_errors_by_channel: byChannel,
+    }) }]));
+  try {
+    observer.acceptWindow(100, 160, [{ id: 'fire', at: 150, status: 'firing' }], 160);
+    const legacy = recovery(159, 1);
+    delete legacy.recoveryBatches;
+    assert.ok(observer.observe(observer.nextSample(160)!, 160, legacy));
+    assert.ok(observer.observe(observer.nextSample(460)!, 460, recovery(459, 2, { wechat_pay: { unavailable: 2 } })));
+    const [history, current] = observer.report().incident!.observations;
+    assert.equal(history?.diagnosis?.recovery?.queryErrors, 1);
+    assert.equal(history?.diagnosis?.recovery?.queryErrorsByChannel, undefined);
+    assert.equal(history?.evidence.recovery?.queryErrorsByChannel, undefined);
+    assert.deepEqual(current?.diagnosis?.recovery?.queryErrorsByChannel, { wechat_pay: 2 });
+  } finally { observer.close(); }
+});
+
 test('an intervening firing invalidates old clean evidence and missed checks are not replayed', t => {
   const observer = setup(t).open();
   try {

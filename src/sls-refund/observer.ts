@@ -71,7 +71,8 @@ function qualifyRecovery(evidence: Evidence, batches: Record<string, RecoveryBat
   if (batch?.disputed) {
     return { ...evidence, recovery: undefined, recoveryRun: undefined, unavailable: 'invalid-or-incomplete-source' };
   }
-  return batch ? { ...evidence, recovery: { ...recovery, queryErrorsByChannel: batch.queryErrorsByChannel } } : evidence;
+  return batch && !batch.queryErrorsByChannel
+    ? { ...evidence, recovery: { ...recovery, queryErrorsByChannel: undefined } } : evidence;
 }
 
 function recoveryHasFault(recovery: RecoverySample): boolean {
@@ -109,7 +110,7 @@ function diagnose(evidence: Evidence, batches: Record<string, RecoveryBatch>, ob
       const qualified = batches[run];
       if (qualified && !qualified.disputed && freshRecovery(sample, observed, opened, through) && recoveryHasFault(sample) &&
         (!recovery || sample.at > recovery.at)) {
-        recovery = { ...sample, queryErrorsByChannel: qualified.queryErrorsByChannel };
+        recovery = qualified.queryErrorsByChannel ? sample : { ...sample, queryErrorsByChannel: undefined };
       }
     }
   }
