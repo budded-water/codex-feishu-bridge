@@ -252,6 +252,18 @@ test('closure and historical diagnoses use all observed terminal signatures', as
       first: [terminal(1021, 'a', 'completed')],
       last: [terminal(1059, 'b', 'degraded'), terminal(1060, 'a', 'degraded')],
       states: ['unavailable', 'unavailable'], diagnosticAt: 1059 },
+    { name: 'a legacy cutoff terminal does not dispute eligible new evidence', addLegacyCutoff: true,
+      first: [terminal(1021, 'a', 'completed')], last: [terminal(1059, 'b', 'completed')],
+      states: ['unavailable', 'healthy', 'healthy'], resolved: true },
+    { name: 'an older fault remains visible if the healthy terminal predates the latest firing',
+      first: [terminal(1021, 'a', 'completed')], repeated: true,
+      last: [terminal(1058, 'a-fault', 'degraded'), terminal(1059, 'b', 'completed')],
+      states: ['healthy', 'unavailable'], diagnosticAt: 1058 },
+    { name: 'a disputed historical fallback preserves its originally displayed sample',
+      first: [terminal(1020, 'prior-fault', 'degraded'), terminal(1021, 'same', 'completed'),
+        terminal(1022, 'same', 'degraded')],
+      last: [terminal(1059, 'prior-fault', 'completed')],
+      states: ['unavailable', 'unavailable'], originalFaultAt: 1020 },
   ];
 
   for (const example of cases) await t.test(example.name, t => {
@@ -259,18 +271,30 @@ test('closure and historical diagnoses use all observed terminal signatures', as
     let observer = open();
     try {
       observer.acceptWindow(100, 160, [{ id: 'first', at: 150, status: 'firing' }], 160);
+      if (example.addLegacyCutoff) {
+        const legacy = samples(160);
+        const current = snapshot(1020, example.first);
+        assert.ok(current.recoveryRun);
+        legacy.recoveryRun = current.recoveryRun;
+        legacy.recovery = { at: 160, outcome: 'degraded', queryErrors: 1, deferred: 0 };
+        delete legacy.recoveryBatches;
+        assert.ok(observer.observe(observer.nextSample(160)!, 160, legacy));
+      }
       const first = snapshot(1020, example.first);
       if (example.legacy) delete first.recoveryBatches;
       assert.ok(observer.observe(observer.nextSample(1040)!, 1040, first));
       observer.close();
       observer = open();
-      observer.acceptWindow(160, 1062, [{ id: 'quiet', at: 1061, status: 'inactive' }], 1070);
+      const evaluations = example.repeated
+        ? [{ id: 'repeat', at: 1060, status: 'firing' as const }] : [{ id: 'quiet', at: 1061, status: 'inactive' as const }];
+      observer.acceptWindow(160, 1062, evaluations, 1070);
       assert.ok(observer.observe(observer.nextSample(1070)!, 1070, snapshot(1058, example.last, example.from)));
       const incident = observer.report().incident!;
       assert.equal(incident.state, example.resolved ? 'resolved' : 'needs-attention');
       assert.deepEqual(incident.observations.map(sample => sample.state), example.states);
       assert.equal(incident.observations[0]?.diagnosis?.recovery, undefined);
-      assert.equal(incident.observations[1]?.diagnosis?.recovery?.at, example.diagnosticAt);
+      assert.equal(incident.observations.at(-1)?.diagnosis?.recovery?.at, example.diagnosticAt);
+      if (example.originalFaultAt) assert.equal(incident.observations[0]?.originalFaultRecovery?.at, example.originalFaultAt);
       if (example.name.startsWith('historical')) {
         const original = incident.observations[0]?.originalRecovery;
         assert.equal(original?.assessment.state, 'issue');
@@ -805,6 +829,10 @@ test('the final query supplements only the missing channel of the same batch wit
     { name: 'matched beside a companion terminal that disputes formal diagnosis', status: 'matched',
       primary: response([original.data[0]!, conflictingRecovery]),
       extra: response([same, { ...original.data[1]!, __time__: '1008' }]), dispute: true },
+    { name: 'failed companion does not hide a verified terminal contradiction', status: 'unavailable',
+      primary: response([original.data[0]!, conflictingRecovery]),
+      extra: response([entry(1006, { event: 'merchant_refund_backlog', run_id: 'cutoff-batch', outcome: 'failed' }),
+        { ...original.data[1]!, __time__: '1008' }]), dispute: true },
     { name: 'unrelated batch alone', status: 'not-found', extra: response([other]) },
     { name: 'incomplete source', status: 'unavailable', extra: response([same], 'Incomplete') },
     { name: 'a newer row cannot conceal inconsistent counters', status: 'unavailable', extra: response([inconsistent, same]) },

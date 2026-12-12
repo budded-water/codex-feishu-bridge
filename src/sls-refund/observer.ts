@@ -15,7 +15,8 @@ export type RecoverySample = { at: number; outcome: 'completed' | 'degraded' | '
 export type RecoveryBatch = RecoverySample & { disputed?: true };
 export type Evidence = { backlog: BacklogSample[]; recovery?: RecoverySample; backlogRun?: string; recoveryRun?: string;
   unavailable?: 'source-query-failed' | 'invalid-or-incomplete-source'; backlogSupplement?: BacklogSupplement;
-  recoveryBatches?: Record<string, RecoveryBatch>; supplementRecoveryBatches?: Record<string, RecoveryBatch> };
+  recoveryBatches?: Record<string, RecoveryBatch>; supplementRecoveryBatches?: Record<string, RecoveryBatch>;
+  observedFaultRecovery?: RecoverySample };
 type Assessment = {
   state: 'healthy' | 'issue' | 'unavailable';
   reason?: Evidence['unavailable'] | 'insufficient-fresh-evidence';
@@ -55,9 +56,8 @@ export function mergeRecoveryBatch(previous: RecoveryBatch | undefined, current:
 
 function recoveryHistory(observations: Evidence[]): Record<string, RecoveryBatch> {
   const batches: Record<string, RecoveryBatch> = {};
-  for (const { recovery, recoveryRun, recoveryBatches, supplementRecoveryBatches } of observations) {
-    const primary = recoveryBatches ?? (recoveryRun && recovery ? { [recoveryRun]: recovery } : {});
-    for (const records of [primary, supplementRecoveryBatches ?? {}]) {
+  for (const { recoveryBatches, supplementRecoveryBatches } of observations) {
+    for (const records of [recoveryBatches ?? {}, supplementRecoveryBatches ?? {}]) {
       for (const [run, batch] of Object.entries(records)) batches[run] = mergeRecoveryBatch(batches[run], batch);
     }
   }
@@ -102,8 +102,8 @@ function assess(evidence: Evidence, now: number, lower: number, through: number)
 function diagnose(evidence: Evidence, batches: Record<string, RecoveryBatch>, observed: number, opened: number, through: number) {
   const backlog = evidence.backlogRun
     ? evidence.backlog.filter(sample => freshBacklog(sample, observed, opened, through)) : [];
-  let recovery = evidence.recoveryRun && freshRecovery(evidence.recovery, observed, opened, through)
-    ? evidence.recovery : undefined;
+  let recovery = evidence.recoveryRun && freshRecovery(evidence.recovery, observed, opened, through) &&
+    recoveryHasFault(evidence.recovery) ? evidence.recovery : undefined;
   if (!recovery) {
     for (const [run, sample] of Object.entries(evidence.recoveryBatches ?? {})) {
       const qualified = batches[run];
@@ -369,8 +369,12 @@ export class RefundObserver {
       const batches = recoveryHistory([...previous.map(row => row.evidence), source]);
       const evidence = qualifyRecovery(source, batches);
       const result = assess(evidence, now, sample.firing + 1, sample.evidenceThrough);
+      const incident = this.latestIncident()!;
+      const observedFaultRecovery = result.state !== 'healthy'
+        ? diagnose(evidence, batches, now, incident.opened, sample.evidenceThrough)?.recovery : undefined;
+      const stored = observedFaultRecovery ? { ...source, observedFaultRecovery } : source;
       this.db.prepare('INSERT INTO observations VALUES (?,?,?,?,?,?,?)')
-        .run(sample.incident, sample.slot, now, sample.firing, JSON.stringify(source), JSON.stringify(result), sample.evidenceThrough);
+        .run(sample.incident, sample.slot, now, sample.firing, JSON.stringify(stored), JSON.stringify(result), sample.evidenceThrough);
       if (sample.slot === 2) {
         const latest = this.latestEvaluation();
         const earlier = previous.find(row => row.slot === 1);
@@ -424,10 +428,14 @@ export class RefundObserver {
       const originalRecovery = row.evidence.recovery && !recovery
         ? { assessment: row.assessment, recovery: row.evidence.recovery } : undefined;
       const assessment = originalRecovery ? assess(evidence, row.observed, row.firing + 1, through) : row.assessment;
-      const diagnosis = diagnose(evidence, batches, row.observed, incident.opened, through);
+      const diagnosis = assessment.state !== 'healthy' ? diagnose(evidence, batches, row.observed, incident.opened, through) : undefined;
+      const previousFault = row.evidence.observedFaultRecovery;
+      const originalFaultRecovery = previousFault && JSON.stringify(previousFault) !== JSON.stringify(diagnosis?.recovery)
+        ? previousFault : undefined;
       return { slot: row.slot, observed: row.observed, evidenceThrough: row.evidenceThrough, ...assessment,
         evidence: { backlog, recovery }, ...(originalRecovery && { originalRecovery }),
-        ...(diagnosis && { diagnosis }), ...(backlogSupplement && { backlogSupplement }) };
+        ...(originalFaultRecovery && { originalFaultRecovery }), ...(diagnosis && { diagnosis }),
+        ...(backlogSupplement && { backlogSupplement }) };
     });
   }
 

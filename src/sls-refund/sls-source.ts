@@ -95,6 +95,7 @@ export function readEvidence(value: unknown, window?: EvidenceWindow): Evidence 
   const supplement = window?.run === undefined ? undefined : { ...window, run: window.run };
   const backlog: ({ run: string } & BacklogSample)[] = [];
   let failedBacklogAt = -1;
+  let unavailableSupplement = false;
   const terminal: ({ run: string } & RecoverySample)[] = [];
   for (const row of completeRows(value)) {
     const at = second(row.__time__);
@@ -110,11 +111,11 @@ export function readEvidence(value: unknown, window?: EvidenceWindow): Evidence 
     if (entry.scope !== refundScope) throw new Error('Unexpected refund observation scope');
     if (entry.event === 'merchant_refund_backlog') {
       if (supplement) {
-        if (!name(entry.run_id)) throw new Error('Unidentified backlog batch in supplemental window');
+        if (!name(entry.run_id)) { unavailableSupplement = true; continue; }
         if (fingerprint(entry.run_id) !== supplement.run) continue;
       }
       if (entry.outcome === 'failed') {
-        if (supplement) return { backlog: [], unavailable: 'invalid-or-incomplete-source' };
+        if (supplement) { unavailableSupplement = true; continue; }
         failedBacklogAt = Math.max(at, failedBacklogAt);
         continue;
       }
@@ -124,7 +125,8 @@ export function readEvidence(value: unknown, window?: EvidenceWindow): Evidence 
       const sample = { run: entry.run_id, channel: entry.channel, at, pending: second(entry.pending),
         queryable: second(entry.queryable), missing: second(entry.missing_channel_identity), oldestSeconds: second(entry.oldest_age_seconds) };
       if (supplement && !freshBacklog(sample, supplement.through, supplement.from, supplement.through)) {
-        return { backlog: [], unavailable: 'invalid-or-incomplete-source' };
+        unavailableSupplement = true;
+        continue;
       }
       backlog.push(sample);
     } else if (entry.event === 'merchant_refund_recovery') {
@@ -160,7 +162,7 @@ export function readEvidence(value: unknown, window?: EvidenceWindow): Evidence 
     const key = fingerprint(run);
     recoveryBatches[key] = mergeRecoveryBatch(recoveryBatches[key], sample);
   }
-  const invalidBacklog = tiedBacklog || conflicts.size > 0;
+  const invalidBacklog = unavailableSupplement || tiedBacklog || conflicts.size > 0;
   const batch: Evidence = invalidBacklog
     ? { backlog: [], unavailable: 'invalid-or-incomplete-source' }
     : { backlog: [...accepted.values()], ...(recent && accepted.size > 0 && { backlogRun: fingerprint(recent.run) }) };
