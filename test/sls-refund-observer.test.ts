@@ -97,6 +97,26 @@ test('missing identity, both predicates and incomplete observations have distinc
   }
 });
 
+test('optional error attribution cannot hide or manufacture a recovery result', () => {
+  const row = (counts?: unknown) => ({
+    __time__: '120',
+    content: JSON.stringify({
+      scope: 'managed:local_product_order:native_case_refunds',
+      event: 'merchant_refund_recovery', run_id: 'batch', outcome: 'degraded', query_errors: 1, deferred: 0,
+      query_errors_by_channel: counts,
+    }),
+  });
+  const observed = row({ wechat_pay: { signature_error: 1 } });
+  assert.deepEqual(readEvidence(response([observed])).recovery?.queryErrorsByChannel, { wechat_pay: 1 });
+  for (const rows of [[row({ wechat_pay: { signature_error: 2 } })], [observed, row()],
+    [observed, row({ alipay: { unavailable: 1 } })]]) {
+    const evidence = readEvidence(response(rows));
+    assert.equal(evidence.recovery?.outcome, 'degraded');
+    assert.equal(evidence.recovery?.queryErrors, 1);
+    assert.equal(evidence.recovery?.queryErrorsByChannel, undefined);
+  }
+});
+
 test('an intervening firing invalidates old clean evidence and missed checks are not replayed', t => {
   const observer = setup(t).open();
   try {

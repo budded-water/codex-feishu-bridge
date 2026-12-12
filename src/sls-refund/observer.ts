@@ -10,7 +10,8 @@ export type Binding = { mode: 'replay' | 'live'; region: string; project: string
 export type BacklogSample = { channel: Channel; at: number; pending: number; queryable: number; missing: number; oldestSeconds: number };
 export type BacklogSupplement = { channel: Channel; through: number } & (
   { status: 'matched'; row: BacklogSample } | { status: 'not-found' | 'unavailable' });
-export type RecoverySample = { at: number; outcome: 'completed' | 'degraded' | 'failed' | 'timeout' | 'overlap_skipped'; queryErrors: number; deferred: number };
+export type RecoverySample = { at: number; outcome: 'completed' | 'degraded' | 'failed' | 'timeout' | 'overlap_skipped'; queryErrors: number; deferred: number;
+  queryErrorsByChannel?: Partial<Record<Channel, number>> };
 export type Evidence = { backlog: BacklogSample[]; recovery?: RecoverySample; backlogRun?: string; recoveryRun?: string;
   unavailable?: 'source-query-failed' | 'invalid-or-incomplete-source'; backlogSupplement?: BacklogSupplement };
 type Assessment = {
@@ -35,21 +36,39 @@ export function freshBacklog(row: BacklogSample, now: number, lower: number, thr
     row.queryable <= row.pending - row.missing && (row.pending > 0 || row.oldestSeconds === 0);
 }
 
-function assess(evidence: Evidence, now: number, lower: number, through: number): Assessment {
-  const { recovery, backlog } = evidence;
-  const allChannels = backlog.length === channels.length && channels.every(channel => backlog.some(sample => sample.channel === channel));
-  if (evidence.unavailable || !recovery || !evidence.backlogRun || !evidence.recoveryRun || !allChannels ||
-    !fresh(recovery.at, now, lower, through) ||
-    backlog.some(sample => !freshBacklog(sample, now, lower, through)) ||
-    ![recovery.queryErrors, recovery.deferred].every(isSecond)) {
-    return { state: 'unavailable', signals: [], reason: evidence.unavailable ?? 'insufficient-fresh-evidence' };
-  }
+function freshRecovery(row: RecoverySample | undefined, now: number, lower: number, through: number): row is RecoverySample {
+  return row !== undefined && fresh(row.at, now, lower, through) && isSecond(row.queryErrors) && isSecond(row.deferred);
+}
 
+function issueSignals(backlog: BacklogSample[], recovery?: RecoverySample): Assessment['signals'] {
   const signals: Assessment['signals'] = [];
   if (backlog.some(sample => sample.oldestSeconds > backlogThreshold)) signals.push('aged-backlog');
   if (backlog.some(sample => sample.missing > 0)) signals.push('missing-channel-identity');
-  if (recovery.outcome !== 'completed' || recovery.queryErrors || recovery.deferred) signals.push('recovery-job-unhealthy');
+  if (recovery && (recovery.outcome !== 'completed' || recovery.queryErrors || recovery.deferred)) signals.push('recovery-job-unhealthy');
+  return signals;
+}
+
+function assess(evidence: Evidence, now: number, lower: number, through: number): Assessment {
+  const { recovery, backlog } = evidence;
+  const allChannels = backlog.length === channels.length && channels.every(channel => backlog.some(sample => sample.channel === channel));
+  if (evidence.unavailable || !evidence.backlogRun || !evidence.recoveryRun || !allChannels ||
+    !freshRecovery(recovery, now, lower, through) ||
+    backlog.some(sample => !freshBacklog(sample, now, lower, through))) {
+    return { state: 'unavailable', signals: [], reason: evidence.unavailable ?? 'insufficient-fresh-evidence' };
+  }
+
+  const signals = issueSignals(backlog, recovery);
   return { state: signals.length ? 'issue' : 'healthy', signals };
+}
+
+function diagnose(evidence: Evidence, observed: number, opened: number, through: number) {
+  if (evidence.unavailable) return undefined;
+  const backlog = evidence.backlogRun
+    ? evidence.backlog.filter(sample => freshBacklog(sample, observed, opened, through)) : [];
+  const recovery = evidence.recoveryRun && freshRecovery(evidence.recovery, observed, opened, through)
+    ? evidence.recovery : undefined;
+  const signals = issueSignals(backlog, recovery);
+  return signals.length ? { backlog, recovery, signals } : undefined;
 }
 
 export class RefundObserver {
@@ -331,13 +350,17 @@ export class RefundObserver {
       (status='inactive') ASC LIMIT 1`).get() as Pick<Evaluation, 'at' | 'status'> | undefined;
   }
 
-  private observations(incident: string) {
+  private observations(incident: Incident) {
     return (this.db.prepare('SELECT slot,observed,body,assessment,evidence_through FROM observations WHERE incident=? ORDER BY slot')
-      .all(incident) as { slot: number; observed: number; body: string; assessment: string; evidence_through: number | null }[])
+      .all(incident.id) as { slot: number; observed: number; body: string; assessment: string; evidence_through: number | null }[])
       .map(({ slot, observed, body, assessment, evidence_through }) => {
-        const { backlog, recovery, backlogSupplement } = JSON.parse(body) as Evidence;
-        return { slot, observed, evidenceThrough: evidence_through, ...JSON.parse(assessment) as Assessment, evidence: { backlog, recovery },
-          ...(backlogSupplement && { backlogSupplement }) };
+        const evidence = JSON.parse(body) as Evidence;
+        const { backlog, recovery, backlogSupplement } = evidence;
+        const result = JSON.parse(assessment) as Assessment;
+        const diagnosis = result.state === 'unavailable'
+          ? diagnose(evidence, observed, incident.opened, evidence_through ?? observed + 1) : undefined;
+        return { slot, observed, evidenceThrough: evidence_through, ...result, evidence: { backlog, recovery },
+          ...(diagnosis && { diagnosis }), ...(backlogSupplement && { backlogSupplement }) };
       });
   }
 
@@ -351,7 +374,7 @@ export class RefundObserver {
         const { card } = this.db.prepare('SELECT card FROM incident_notices WHERE incident=? AND state=?')
           .get(incident.id, incident.state) as { card: string };
         return { card, incident: incident.id, state: incident.state, lastFiring: incident.last_firing,
-          observation: this.observations(incident.id).at(-1) };
+          observation: this.observations(incident).at(-1) };
       });
     });
   }
@@ -362,7 +385,7 @@ export class RefundObserver {
 
   report() {
     const latest = this.latestIncident();
-    const observations = latest ? this.observations(latest.id) : [];
+    const observations = latest ? this.observations(latest) : [];
     const evaluations = (this.db.prepare('SELECT COUNT(*) AS total FROM evaluations').get() as { total: number }).total;
     const handoffs = this.db.prepare("SELECT id,opened,last_firing AS lastFiring FROM incidents WHERE state='needs-attention' ORDER BY rowid DESC LIMIT 10").all();
     return {

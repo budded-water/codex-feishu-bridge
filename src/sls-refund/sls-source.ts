@@ -68,6 +68,25 @@ export function readEvaluations(value: unknown, binding: Binding): Evaluation[] 
   });
 }
 
+function readChannelErrors(value: unknown, total: number): RecoverySample['queryErrorsByChannel'] {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const result: NonNullable<RecoverySample['queryErrorsByChannel']> = {};
+  let sum = 0;
+  for (const [channel, counts] of Object.entries(value)) {
+    if (!oneOf(channel, channels) || !counts || typeof counts !== 'object' || Array.isArray(counts)) return undefined;
+    let count = 0;
+    for (const item of Object.values(counts)) {
+      if (!isSecond(item) || item === 0) return undefined;
+      count += item;
+      if (count > total) return undefined;
+    }
+    if (count === 0) return undefined;
+    sum += count;
+    result[channel] = count;
+  }
+  return sum > 0 && sum === total ? result : undefined;
+}
+
 export function readEvidence(value: unknown, supplement?: { run: string; from: number; through: number }): Evidence {
   const backlog: ({ run: string } & BacklogSample)[] = [];
   let failedBacklogAt = -1;
@@ -102,7 +121,10 @@ export function readEvidence(value: unknown, supplement?: { run: string; from: n
     } else if (entry.event === 'merchant_refund_recovery') {
       if (supplement || entry.outcome === 'started') continue;
       if (!oneOf(entry.outcome, recoveryOutcomes) || !name(entry.run_id)) throw new Error('Unexpected refund recovery outcome');
-      terminal.push({ run: entry.run_id, at, outcome: entry.outcome, queryErrors: second(entry.query_errors), deferred: second(entry.deferred) });
+      const queryErrors = second(entry.query_errors);
+      const queryErrorsByChannel = readChannelErrors(entry.query_errors_by_channel, queryErrors);
+      terminal.push({ run: entry.run_id, at, outcome: entry.outcome, queryErrors, deferred: second(entry.deferred),
+        ...(queryErrorsByChannel && { queryErrorsByChannel }) });
     } else throw new Error('Unexpected refund observation event');
   }
   const recent = backlog.reduce<typeof backlog[number] | undefined>((latest, value) => !latest || value.at > latest.at ? value : latest, undefined);
@@ -126,13 +148,16 @@ export function readEvidence(value: unknown, supplement?: { run: string; from: n
   const latestTerminalAt = Math.max(-1, ...terminal.map(sample => sample.at));
   const recentTerminal = terminal.filter(sample => sample.at === latestTerminalAt);
   const terminalSample = recentTerminal[0];
-  const unambiguous = terminalSample && recentTerminal.every(sample => JSON.stringify(sample) === JSON.stringify(terminalSample));
+  const unambiguous = terminalSample && recentTerminal.every(sample => sample.run === terminalSample.run &&
+    sample.outcome === terminalSample.outcome && sample.queryErrors === terminalSample.queryErrors && sample.deferred === terminalSample.deferred);
   if (conflicts.size) return { backlog: [], unavailable: 'invalid-or-incomplete-source' };
   const batch = { backlog: [...accepted.values()], ...(recent && accepted.size > 0 && { backlogRun: fingerprint(recent.run) }) };
   if (terminalSample && !unambiguous) return { ...batch, unavailable: 'invalid-or-incomplete-source' };
   if (!unambiguous) return batch;
-  const { run, ...recovery } = terminalSample;
-  return { ...batch, recovery, recoveryRun: fingerprint(run) };
+  const { run, queryErrorsByChannel, ...recovery } = terminalSample;
+  const channelErrorsAgree = queryErrorsByChannel && recentTerminal.every(sample =>
+    channels.every(channel => sample.queryErrorsByChannel?.[channel] === queryErrorsByChannel[channel]));
+  return { ...batch, recovery: { ...recovery, ...(channelErrorsAgree && { queryErrorsByChannel }) }, recoveryRun: fingerprint(run) };
 }
 
 export async function readSls(config: ObserverConfig, kind: 'evaluations' | 'evidence', from: number, to: number): Promise<string> {
