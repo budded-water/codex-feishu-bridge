@@ -199,7 +199,7 @@ test('a recovery batch dispute survives later reads and a ledger reopen', async 
       observer.acceptWindow(100, 160, [{ id: 'first', at: 150, status: 'firing' }], 160);
       const conflict = readEvidence(response([row(1041, 'degraded'), row(1042, 'completed')]));
       assert.equal(conflict.recovery, undefined);
-      assert.equal(conflict.disputedRecoveryRuns?.length, 1);
+      assert.equal(Object.values(conflict.recoveryBatches ?? {}).filter(batch => batch.disputed).length, 1);
       assert.ok(observer.observe(observer.nextSample(1050)!, 1050, conflict));
       observer.close();
       observer = open();
@@ -212,6 +212,51 @@ test('a recovery batch dispute survives later reads and a ledger reopen', async 
       assert.equal(report.observations.at(-1)?.state, 'unavailable');
       assert.equal(report.observations.at(-1)?.diagnosis?.recovery?.at,
         run === 'verified-next-batch' ? 1041 : undefined);
+    } finally { observer.close(); }
+  });
+});
+
+test('closure and historical diagnoses use all observed terminal signatures', async t => {
+  const scope = 'managed:local_product_order:native_case_refunds';
+  const entry = (at: number, body: Record<string, unknown>) => ({ __time__: String(at), content: JSON.stringify({ scope, ...body }) });
+  const terminal = (at: number, run_id: string, outcome: 'completed' | 'degraded') => entry(at, {
+    event: 'merchant_refund_recovery', run_id, outcome, query_errors: Number(outcome === 'degraded'), deferred: 0,
+  });
+  const snapshot = (at: number, terminals: ReturnType<typeof terminal>[]) => readEvidence(response([
+    ...channels.map(channel => entry(at, { event: 'merchant_refund_backlog', run_id: 'backlog-' + at,
+      channel, outcome: 'completed', pending: 0, queryable: 0, missing_channel_identity: 0, oldest_age_seconds: 0 })),
+    ...terminals,
+  ]));
+  const cases = [
+    { name: 'later contradiction disqualifies an earlier healthy closure batch',
+      first: [terminal(1021, 'a', 'completed')],
+      last: [terminal(1022, 'a', 'degraded'), terminal(1059, 'b', 'completed')],
+      states: ['unavailable', 'healthy'] },
+    { name: 'previous non-selected terminal disqualifies a contradictory final result',
+      first: [terminal(1021, 'a', 'degraded'), terminal(1022, 'b', 'completed')],
+      last: [terminal(1059, 'a', 'completed')],
+      states: ['healthy', 'unavailable'] },
+    { name: 'historical display withdraws a previously reported fault for a disputed batch',
+      first: [terminal(1021, 'a', 'degraded')],
+      last: [terminal(1059, 'a', 'completed')],
+      states: ['unavailable', 'unavailable'] },
+  ];
+
+  for (const example of cases) await t.test(example.name, t => {
+    const { open } = setup(t);
+    let observer = open();
+    try {
+      observer.acceptWindow(100, 160, [{ id: 'first', at: 150, status: 'firing' }], 160);
+      assert.ok(observer.observe(observer.nextSample(1040)!, 1040, snapshot(1020, example.first)));
+      observer.close();
+      observer = open();
+      observer.acceptWindow(160, 1062, [{ id: 'quiet', at: 1061, status: 'inactive' }], 1070);
+      assert.ok(observer.observe(observer.nextSample(1070)!, 1070, snapshot(1058, example.last)));
+      const incident = observer.report().incident!;
+      assert.equal(incident.state, 'needs-attention');
+      assert.deepEqual(incident.observations.map(sample => sample.state), example.states);
+      assert.ok(incident.observations.every(sample => sample.diagnosis?.recovery === undefined));
+      assert.equal(observer.nextClosureCheck(1200), undefined);
     } finally { observer.close(); }
   });
 });

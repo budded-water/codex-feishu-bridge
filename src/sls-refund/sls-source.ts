@@ -4,8 +4,8 @@ import { isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
 import { record } from '../types.js';
 import {
-  alertStatuses, channels, freshBacklog, isSecond, sameRecoveryChannelCounts, sameRecoveryOutcome,
-  type BacklogSample, type Binding, type Channel, type Evaluation, type Evidence, type RecoverySample,
+  alertStatuses, channels, freshBacklog, isSecond, mergeRecoveryBatch,
+  type BacklogSample, type Binding, type Channel, type Evaluation, type Evidence, type RecoveryBatch, type RecoverySample,
 } from './observer.js';
 
 const exec = promisify(execFile);
@@ -148,26 +148,23 @@ export function readEvidence(value: unknown, supplement?: { run: string; from: n
   const latestTerminalAt = Math.max(-1, ...terminal.map(sample => sample.at));
   const recentTerminal = terminal.filter(sample => sample.at === latestTerminalAt);
   const terminalSample = recentTerminal[0];
-  const byRun = new Map<string, RecoverySample>();
-  const disputedRuns = new Set<string>();
-  for (const sample of terminal) {
-    const previous = byRun.get(sample.run);
-    if (!previous) byRun.set(sample.run, sample);
-    else if (!sameRecoveryOutcome(sample, previous)) disputedRuns.add(sample.run);
+  const recoveryBatches: Record<string, RecoveryBatch> = {};
+  for (const { run, at: _at, ...sample } of terminal) {
+    const key = fingerprint(run);
+    recoveryBatches[key] = mergeRecoveryBatch(recoveryBatches[key], sample);
   }
   const invalidBacklog = tiedBacklog || conflicts.size > 0;
   const batch: Evidence = invalidBacklog
     ? { backlog: [], unavailable: 'invalid-or-incomplete-source' }
     : { backlog: [...accepted.values()], ...(recent && accepted.size > 0 && { backlogRun: fingerprint(recent.run) }) };
-  if (disputedRuns.size) batch.disputedRecoveryRuns = [...disputedRuns].map(fingerprint);
   if (!terminalSample) return batch;
-  if (disputedRuns.has(terminalSample.run) || recentTerminal.some(sample => sample.run !== terminalSample.run)) {
+  batch.recoveryBatches = recoveryBatches;
+  const recoveryRun = fingerprint(terminalSample.run);
+  const { disputed, ...outcome } = recoveryBatches[recoveryRun]!;
+  if (disputed || recentTerminal.some(sample => sample.run !== terminalSample.run)) {
     return { ...batch, unavailable: 'invalid-or-incomplete-source' };
   }
-  const { run, queryErrorsByChannel, ...recovery } = terminalSample;
-  const channelErrorsAgree = queryErrorsByChannel && terminal
-    .filter(sample => sample.run === run).every(sample => sameRecoveryChannelCounts(sample, terminalSample));
-  return { ...batch, recovery: { ...recovery, ...(channelErrorsAgree && { queryErrorsByChannel }) }, recoveryRun: fingerprint(run) };
+  return { ...batch, recovery: { at: terminalSample.at, ...outcome }, recoveryRun };
 }
 
 export async function readSls(config: ObserverConfig, kind: 'evaluations' | 'evidence', from: number, to: number): Promise<string> {
