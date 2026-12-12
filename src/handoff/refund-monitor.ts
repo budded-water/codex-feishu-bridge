@@ -37,15 +37,16 @@ export function projectRefundNotices(observer: RefundObserver, admission: PilotA
     if (!sample) report.push('暂未采集到复查样本。');
     else {
       report.push('观察时间 ' + timestamp(sample.observed));
+      if (sample.state === 'unavailable') {
+        report.push(sample.reason === 'source-query-failed' ? '诊断查询失败。' : '本轮结案证据不足。');
+      }
       if (sample.diagnosis) {
         report.push('已观测到以下异常。');
         for (const row of sample.diagnosis.backlog) report.push(timestamp(row.at) + ' · ' + backlogLine(row));
         if (sample.diagnosis.recovery) {
           report.push(timestamp(sample.diagnosis.recovery.at) + ' · ' + jobLine(sample.diagnosis.recovery));
         }
-      } else if (sample.state === 'unavailable') {
-        report.push(sample.reason === 'source-query-failed' ? '诊断查询失败。' : '样本缺失、过期或不完整。');
-      } else {
+      } else if (sample.state !== 'unavailable') {
         report.push(...sample.evidence.backlog.map(backlogLine), jobLine(sample.evidence.recovery!));
       }
       const supplement = sample.backlogSupplement;

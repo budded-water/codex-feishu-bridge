@@ -130,10 +130,8 @@ export function readEvidence(value: unknown, supplement?: { run: string; from: n
   const recent = backlog.reduce<typeof backlog[number] | undefined>((latest, value) => !latest || value.at > latest.at ? value : latest, undefined);
   const accepted = new Map<Channel, BacklogSample>();
   const conflicts = new Set<Channel>();
-  if (recent && backlog.some(sample => sample.at === recent.at && sample.run !== recent.run)) {
-    return { backlog: [], unavailable: 'invalid-or-incomplete-source' };
-  }
-  if (recent && recent.at > failedBacklogAt) {
+  const tiedBacklog = recent && backlog.some(sample => sample.at === recent.at && sample.run !== recent.run);
+  if (recent && !tiedBacklog && recent.at > failedBacklogAt) {
     for (const { run, ...sample } of backlog) {
       if (run !== recent.run || sample.at <= failedBacklogAt) continue;
       const prior = accepted.get(sample.channel);
@@ -150,8 +148,10 @@ export function readEvidence(value: unknown, supplement?: { run: string; from: n
   const terminalSample = recentTerminal[0];
   const unambiguous = terminalSample && recentTerminal.every(sample => sample.run === terminalSample.run &&
     sample.outcome === terminalSample.outcome && sample.queryErrors === terminalSample.queryErrors && sample.deferred === terminalSample.deferred);
-  if (conflicts.size) return { backlog: [], unavailable: 'invalid-or-incomplete-source' };
-  const batch = { backlog: [...accepted.values()], ...(recent && accepted.size > 0 && { backlogRun: fingerprint(recent.run) }) };
+  const invalidBacklog = tiedBacklog || conflicts.size > 0;
+  const batch: Evidence = invalidBacklog
+    ? { backlog: [], unavailable: 'invalid-or-incomplete-source' }
+    : { backlog: [...accepted.values()], ...(recent && accepted.size > 0 && { backlogRun: fingerprint(recent.run) }) };
   if (terminalSample && !unambiguous) return { ...batch, unavailable: 'invalid-or-incomplete-source' };
   if (!unambiguous) return batch;
   const { run, queryErrorsByChannel, ...recovery } = terminalSample;

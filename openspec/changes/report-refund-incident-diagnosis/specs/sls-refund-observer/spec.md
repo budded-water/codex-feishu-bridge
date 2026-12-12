@@ -18,5 +18,11 @@ The observer SHALL report verified fault evidence from the current incident even
 
 #### Scenario: The final read lacks samples and the preceding observation is still recent
 
-- **WHEN** a current incident's final read supplies no usable samples and its preceding observation retains a verified fault inside the final diagnostic window
+- **WHEN** a current incident's final read supplies no usable samples and its preceding observation retains a verified fault inside the final diagnostic window without conflicting source evidence
 - **THEN** the observer SHALL retain the dated fault diagnosis alongside the final unavailable assessment
+
+#### Scenario: One evidence source returns a conflicting batch
+
+- **WHEN** the current read contains a source conflict
+- **THEN** the observer SHALL report any independently verified fault in the other source
+- **AND** it SHALL leave recovery unconfirmed and exclude disputed evidence from the diagnosis

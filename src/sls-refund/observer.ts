@@ -67,12 +67,12 @@ function diagnose(evidence: Evidence, observed: number, opened: number, through:
   const recovery = evidence.recoveryRun && freshRecovery(evidence.recovery, observed, opened, through)
     ? evidence.recovery : undefined;
   const signals = issueSignals(backlog, recovery);
-  if (!signals.length) return undefined;
-  return {
+  const diagnosis = signals.length ? {
     backlog: backlog.filter(sample => sample.oldestSeconds > backlogThreshold || sample.missing > 0),
     recovery: signals.includes('recovery-job-unhealthy') ? recovery : undefined,
     signals,
-  };
+  } : undefined;
+  return { diagnosis, hasEvidence: backlog.length > 0 || recovery !== undefined };
 }
 
 export class RefundObserver {
@@ -362,11 +362,13 @@ export class RefundObserver {
         const { backlog, recovery, backlogSupplement } = evidence;
         const result = JSON.parse(assessment) as Assessment;
         const through = evidence_through ?? observed + 1;
-        let diagnosis = diagnose(evidence, observed, incident.opened, through);
+        const current = diagnose(evidence, observed, incident.opened, through);
+        let diagnosis = current.diagnosis;
         const previous = rows[index - 1];
-        if (!diagnosis && result.state === 'unavailable' && !backlog.length && !recovery && previous) {
+        if (!current.hasEvidence && result.state === 'unavailable' && evidence.unavailable !== 'invalid-or-incomplete-source' && previous) {
           const previousThrough = previous.evidence_through ?? previous.observed + 1;
-          diagnosis = diagnose(JSON.parse(previous.body) as Evidence, observed, incident.opened, Math.min(through, previousThrough));
+          diagnosis = diagnose(JSON.parse(previous.body) as Evidence, observed, incident.opened,
+            Math.min(through, previousThrough)).diagnosis;
         }
         return { slot, observed, evidenceThrough: evidence_through, ...result, evidence: { backlog, recovery },
           ...(diagnosis && { diagnosis }), ...(backlogSupplement && { backlogSupplement }) };
