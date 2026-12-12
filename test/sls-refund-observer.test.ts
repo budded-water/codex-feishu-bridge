@@ -17,13 +17,14 @@ function setup(t: TestContext) {
   return { directory, open };
 }
 function samples(at: number, oldestSeconds = 0, missing = 0): Evidence {
+  const recovery = { at, outcome: 'completed' as const, queryErrors: 0, deferred: 0 };
+  const recoveryRun = 'recovery-' + at;
   return {
     backlog: channels.map((channel, i) => ({
       channel, at, pending: i ? 0 : Number(oldestSeconds > 0) + missing, queryable: i ? 0 : Number(oldestSeconds > 0),
       missing: i ? 0 : missing, oldestSeconds: i ? 0 : oldestSeconds,
     })),
-    recovery: { at, outcome: 'completed', queryErrors: 0, deferred: 0 },
-    backlogRun: 'backlog-' + at, recoveryRun: 'recovery-' + at,
+    recovery, recoveryRun, recoveryBatches: { [recoveryRun]: recovery }, backlogRun: 'backlog-' + at,
   };
 }
 function response(data: Record<string, unknown>[], progress = 'Complete') {
@@ -222,11 +223,11 @@ test('closure and historical diagnoses use all observed terminal signatures', as
   const terminal = (at: number, run_id: string, outcome: 'completed' | 'degraded') => entry(at, {
     event: 'merchant_refund_recovery', run_id, outcome, query_errors: Number(outcome === 'degraded'), deferred: 0,
   });
-  const snapshot = (at: number, terminals: ReturnType<typeof terminal>[]) => readEvidence(response([
+  const snapshot = (at: number, terminals: ReturnType<typeof terminal>[], from = 0) => readEvidence(response([
     ...channels.map(channel => entry(at, { event: 'merchant_refund_backlog', run_id: 'backlog-' + at,
       channel, outcome: 'completed', pending: 0, queryable: 0, missing_channel_identity: 0, oldest_age_seconds: 0 })),
     ...terminals,
-  ]));
+  ]), { from, through: 1070 });
   const cases = [
     { name: 'later contradiction disqualifies an earlier healthy closure batch',
       first: [terminal(1021, 'a', 'completed')],
@@ -240,6 +241,17 @@ test('closure and historical diagnoses use all observed terminal signatures', as
       first: [terminal(1021, 'a', 'degraded')],
       last: [terminal(1059, 'a', 'completed')],
       states: ['unavailable', 'unavailable'] },
+    { name: 'legacy closure evidence needs a verified read window',
+      first: [terminal(1021, 'a', 'completed')], legacy: true, last: [terminal(1059, 'b', 'completed')],
+      states: ['healthy', 'healthy'] },
+    { name: 'out-of-window conflicts have no effect on closure',
+      first: [terminal(1021, 'a', 'completed')], from: 770,
+      last: [terminal(769, 'a', 'degraded'), terminal(1059, 'b', 'completed')],
+      states: ['healthy', 'healthy'], resolved: true },
+    { name: 'a current verified fault remains visible beside a newer disputed batch',
+      first: [terminal(1021, 'a', 'completed')],
+      last: [terminal(1059, 'b', 'degraded'), terminal(1060, 'a', 'degraded')],
+      states: ['unavailable', 'unavailable'], diagnosticAt: 1059 },
   ];
 
   for (const example of cases) await t.test(example.name, t => {
@@ -247,16 +259,24 @@ test('closure and historical diagnoses use all observed terminal signatures', as
     let observer = open();
     try {
       observer.acceptWindow(100, 160, [{ id: 'first', at: 150, status: 'firing' }], 160);
-      assert.ok(observer.observe(observer.nextSample(1040)!, 1040, snapshot(1020, example.first)));
+      const first = snapshot(1020, example.first);
+      if (example.legacy) delete first.recoveryBatches;
+      assert.ok(observer.observe(observer.nextSample(1040)!, 1040, first));
       observer.close();
       observer = open();
       observer.acceptWindow(160, 1062, [{ id: 'quiet', at: 1061, status: 'inactive' }], 1070);
-      assert.ok(observer.observe(observer.nextSample(1070)!, 1070, snapshot(1058, example.last)));
+      assert.ok(observer.observe(observer.nextSample(1070)!, 1070, snapshot(1058, example.last, example.from)));
       const incident = observer.report().incident!;
-      assert.equal(incident.state, 'needs-attention');
+      assert.equal(incident.state, example.resolved ? 'resolved' : 'needs-attention');
       assert.deepEqual(incident.observations.map(sample => sample.state), example.states);
-      assert.ok(incident.observations.every(sample => sample.diagnosis?.recovery === undefined));
-      assert.equal(observer.nextClosureCheck(1200), undefined);
+      assert.equal(incident.observations[0]?.diagnosis?.recovery, undefined);
+      assert.equal(incident.observations[1]?.diagnosis?.recovery?.at, example.diagnosticAt);
+      if (example.name.startsWith('historical')) {
+        const original = incident.observations[0]?.originalRecovery;
+        assert.equal(original?.assessment.state, 'issue');
+        assert.equal(original?.recovery.at, 1021);
+        assert.equal(original?.recovery.outcome, 'degraded');
+      }
     } finally { observer.close(); }
   });
 });
@@ -782,6 +802,9 @@ test('the final query supplements only the missing channel of the same batch wit
     { name: 'matched despite a later unrelated batch', status: 'matched', extra: response([same, other]) },
     { name: 'matched beside contradictory recovery reports', status: 'matched', extra: response([same]),
       primary: response([...original.data, conflictingRecovery]) },
+    { name: 'matched beside a companion terminal that disputes formal diagnosis', status: 'matched',
+      primary: response([original.data[0]!, conflictingRecovery]),
+      extra: response([same, { ...original.data[1]!, __time__: '1008' }]), dispute: true },
     { name: 'unrelated batch alone', status: 'not-found', extra: response([other]) },
     { name: 'incomplete source', status: 'unavailable', extra: response([same], 'Incomplete') },
     { name: 'a newer row cannot conceal inconsistent counters', status: 'unavailable', extra: response([inconsistent, same]) },
@@ -820,6 +843,10 @@ test('the final query supplements only the missing channel of the same batch wit
       assert.equal(final.state, 'unavailable');
       assert.deepEqual(final.evidence.backlog.map(row => row.channel), ['alipay']);
       assert.equal(final.backlogSupplement?.status, scenario.status);
+      if (scenario.dispute) {
+        assert.equal(final.diagnosis?.recovery, undefined);
+        assert.equal(final.originalRecovery?.recovery.outcome, 'degraded');
+      }
       assert.deepEqual(final.backlogSupplement?.status === 'matched' ? final.backlogSupplement.row : undefined,
         scenario.status === 'matched' ? { ...samples(1007).backlog[0], channel: 'wechat_pay' } : undefined);
       assert.equal(reopened.nextClosureCheck(6000), undefined);

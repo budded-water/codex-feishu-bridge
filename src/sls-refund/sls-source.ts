@@ -89,18 +89,25 @@ function readChannelErrors(value: unknown, total: number): RecoverySample['query
   return sum > 0 && sum === total ? result : undefined;
 }
 
-export function readEvidence(value: unknown, supplement?: { run: string; from: number; through: number }): Evidence {
+export type EvidenceWindow = { from: number; through: number; run?: string };
+
+export function readEvidence(value: unknown, window?: EvidenceWindow): Evidence {
+  const supplement = window?.run === undefined ? undefined : { ...window, run: window.run };
   const backlog: ({ run: string } & BacklogSample)[] = [];
   let failedBacklogAt = -1;
   const terminal: ({ run: string } & RecoverySample)[] = [];
   for (const row of completeRows(value)) {
+    const at = second(row.__time__);
+    if (window && (at < window.from || at >= window.through)) {
+      if (supplement) return { backlog: [], unavailable: 'invalid-or-incomplete-source' };
+      continue;
+    }
     if (typeof row.content !== 'string') throw new Error('Missing refund observation content');
     const body = row.content.replace(/^\S+ (?:stdout|stderr) F /, '').trim();
     let entry: Record<string, unknown>;
     try { entry = record(JSON.parse(body)); }
     catch { throw new Error('Malformed refund observation'); }
     if (entry.scope !== refundScope) throw new Error('Unexpected refund observation scope');
-    const at = second(row.__time__);
     if (entry.event === 'merchant_refund_backlog') {
       if (supplement) {
         if (!name(entry.run_id)) throw new Error('Unidentified backlog batch in supplemental window');
@@ -121,7 +128,7 @@ export function readEvidence(value: unknown, supplement?: { run: string; from: n
       }
       backlog.push(sample);
     } else if (entry.event === 'merchant_refund_recovery') {
-      if (supplement || entry.outcome === 'started') continue;
+      if (entry.outcome === 'started') continue;
       if (!oneOf(entry.outcome, recoveryOutcomes) || !name(entry.run_id)) throw new Error('Unexpected refund recovery outcome');
       const queryErrors = second(entry.query_errors);
       const queryErrorsByChannel = readChannelErrors(entry.query_errors_by_channel, queryErrors);
@@ -149,7 +156,7 @@ export function readEvidence(value: unknown, supplement?: { run: string; from: n
   const recentTerminal = terminal.filter(sample => sample.at === latestTerminalAt);
   const terminalSample = recentTerminal[0];
   const recoveryBatches: Record<string, RecoveryBatch> = {};
-  for (const { run, at: _at, ...sample } of terminal) {
+  for (const { run, ...sample } of terminal) {
     const key = fingerprint(run);
     recoveryBatches[key] = mergeRecoveryBatch(recoveryBatches[key], sample);
   }
@@ -159,12 +166,13 @@ export function readEvidence(value: unknown, supplement?: { run: string; from: n
     : { backlog: [...accepted.values()], ...(recent && accepted.size > 0 && { backlogRun: fingerprint(recent.run) }) };
   if (!terminalSample) return batch;
   batch.recoveryBatches = recoveryBatches;
+  if (supplement) return batch;
   const recoveryRun = fingerprint(terminalSample.run);
   const { disputed, ...outcome } = recoveryBatches[recoveryRun]!;
   if (disputed || recentTerminal.some(sample => sample.run !== terminalSample.run)) {
     return { ...batch, unavailable: 'invalid-or-incomplete-source' };
   }
-  return { ...batch, recovery: { at: terminalSample.at, ...outcome }, recoveryRun };
+  return { ...batch, recovery: outcome, recoveryRun };
 }
 
 export async function readSls(config: ObserverConfig, kind: 'evaluations' | 'evidence', from: number, to: number): Promise<string> {

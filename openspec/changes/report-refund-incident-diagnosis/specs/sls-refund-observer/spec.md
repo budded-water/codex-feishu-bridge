@@ -27,3 +27,9 @@ The observer SHALL report verified fault evidence from the current incident even
 - **WHEN** one recovery batch has conflicting terminal outcomes in an observed window or across retained observations of the incident
 - **THEN** the observer SHALL exclude that batch from diagnosis and closure
 - **AND** a restart SHALL preserve the dispute for the remaining incident observations
+- **AND** the historical report SHALL retain the original sanitized sample and its later qualification outcome
+
+#### Scenario: Closure follows a legacy observation
+
+- **WHEN** the earlier follow-up lacks recorded coverage of its recovery batches
+- **THEN** that follow-up SHALL remain historical evidence and SHALL NOT satisfy the new two-batch closure check
