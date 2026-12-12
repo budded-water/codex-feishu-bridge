@@ -117,6 +117,43 @@ test('optional error attribution cannot hide or manufacture a recovery result', 
   }
 });
 
+test('the report retains a validated backlog fault beside conflicting recovery outcomes', t => {
+  const observer = setup(t).open();
+  try {
+    const row = (at: number, entry: Record<string, unknown>) => ({
+      __time__: String(at),
+      content: JSON.stringify({ scope: 'managed:local_product_order:native_case_refunds', ...entry }),
+    });
+    const data = [row(151, { event: 'merchant_refund_backlog', run_id: 'batch', channel: 'wechat_pay',
+      outcome: 'completed', pending: 1, queryable: 1, missing_channel_identity: 0, oldest_age_seconds: 1800 }),
+    ...['completed', 'degraded'].map(outcome => row(152, { event: 'merchant_refund_recovery',
+      run_id: 'run', outcome, query_errors: outcome === 'degraded' ? 1 : 0, deferred: 0 }))];
+    observer.acceptWindow(100, 160, [{ id: 'first', at: 150, status: 'firing' }], 165);
+    assert.ok(observer.observe(observer.nextSample(165)!, 165, readEvidence(response(data))));
+    const sample = observer.report().incident?.observations[0];
+    assert.equal(sample?.state, 'unavailable');
+    assert.deepEqual(sample?.diagnosis, { backlog: [samples(151, 1800).backlog[0]], recovery: undefined,
+      signals: ['aged-backlog'] });
+  } finally { observer.close(); }
+});
+
+test('an empty final read reuses only the preceding diagnosis still inside its time window', async t => {
+  for (const at of [760, 1040]) await t.test('preceding sample at ' + at, t => {
+    const observer = setup(t).open();
+    try {
+      observer.acceptWindow(100, 180, [{ id: 'first', at: 120, status: 'firing' }], 180);
+      assert.ok(observer.observe(observer.nextSample(at + 5)!, at + 5, samples(at, 1800)));
+      observer.acceptWindow(180, 1090, [{ id: 'repeat', at: 1080, status: 'firing' }], 1100);
+      assert.ok(observer.observe(observer.nextSample(1100)!, 1100, { backlog: [], unavailable: 'source-query-failed' }));
+      const notice = observer.pendingNotices()[0]!;
+      assert.equal(notice.state, 'needs-attention');
+      assert.equal(notice.observation?.state, 'unavailable');
+      assert.equal(notice.observation?.diagnosis?.backlog[0]?.at, at === 1040 ? 1040 : undefined);
+      assert.equal(notice.observation?.diagnosis?.recovery, undefined);
+    } finally { observer.close(); }
+  });
+});
+
 test('an intervening firing invalidates old clean evidence and missed checks are not replayed', t => {
   const observer = setup(t).open();
   try {

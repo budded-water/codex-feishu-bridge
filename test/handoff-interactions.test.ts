@@ -3111,16 +3111,26 @@ test('repeated refund firings retain a dated diagnostic in the existing owner-pr
   h.admission.confirmOwnerPrivateChat(h.actor('/status'));
 
   observer.acceptWindow(100, 180, [{ id: 'first', at: 120, status: 'firing' }], 180);
-  assert.ok(observer.observe(observer.nextSample(180)!, 180, { backlog: [] }));
-  project();
-  await drain(h);
-  const original = notices()[0]?.options?.matterCard?.anchor;
-  assert.ok(original);
-
   const row = (at: number, entry: Record<string, unknown>) => ({
     __time__: String(at),
     content: JSON.stringify({ ...entry, scope: 'managed:local_product_order:native_case_refunds' }),
   });
+  const initial = [
+    ...['wechat_pay', 'alipay'].map(channel => row(170, { event: 'merchant_refund_backlog', run_id: 'private-first-backlog',
+      channel, outcome: 'completed', pending: Number(channel === 'wechat_pay'), queryable: Number(channel === 'wechat_pay'),
+      missing_channel_identity: 0, oldest_age_seconds: channel === 'wechat_pay' ? 1800 : 0 })),
+    row(171, { event: 'merchant_refund_recovery', run_id: 'private-first-recovery', outcome: 'completed',
+      query_errors: 0, deferred: 0 }),
+  ];
+  assert.ok(observer.observe(observer.nextSample(180)!, 180,
+    readEvidence({ data: initial, meta: { count: initial.length, progress: 'Complete', isAccurate: true } })));
+  project();
+  await drain(h);
+  const original = notices()[0]?.options?.matterCard?.anchor;
+  assert.ok(original);
+  assert.match(notices()[0]!.text, /00:02:50Z · 微信支付 · 待处理 1/);
+  assert.doesNotMatch(notices()[0]!.text, /支付宝|恢复 Job · 完成/);
+
   const data = [
     row(1041, { event: 'merchant_refund_backlog', run_id: 'private-backlog', channel: 'wechat_pay',
       outcome: 'completed', pending: 1, queryable: 1, missing_channel_identity: 0, oldest_age_seconds: 1800 }),

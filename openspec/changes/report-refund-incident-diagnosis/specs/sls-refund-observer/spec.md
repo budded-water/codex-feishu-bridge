@@ -14,3 +14,9 @@ The observer SHALL report verified fault evidence from the current incident even
 
 - **WHEN** the recovery sample has optional channel counts whose sum or identity cannot be validated
 - **THEN** the observer SHALL retain its validated aggregate outcome and omit channel attribution
+
+
+#### Scenario: The final read lacks samples and the preceding observation is still recent
+
+- **WHEN** a current incident's final read supplies no usable samples and its preceding observation retains a verified fault inside the final diagnostic window
+- **THEN** the observer SHALL retain the dated fault diagnosis alongside the final unavailable assessment
