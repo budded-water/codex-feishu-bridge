@@ -258,10 +258,10 @@ test('different terminal batches in the same second cannot arbitrarily supply th
   }
 });
 
-test('all conflicting sanitized samples from one read survive SQLite reopen', t => {
+test('all sanitized samples survive SQLite reopen when a dispute is found in one or several reads', t => {
   const entry = (at: number, body: Record<string, unknown>) => ({ __time__: String(at),
     content: JSON.stringify({ scope: 'managed:local_product_order:native_case_refunds', run_id: 'private-dispute-id', ...body }) });
-  const backlog = (pending: number) => entry(151, { event: 'merchant_refund_backlog', channel: 'wechat_pay',
+  const backlog = (pending: number, at = 151) => entry(at, { event: 'merchant_refund_backlog', channel: 'wechat_pay',
     outcome: 'completed', pending, queryable: pending, missing_channel_identity: 0, oldest_age_seconds: pending ? 1800 : 0 });
   const terminal = (at: number, outcome: string, query_errors: number) =>
     entry(at, { event: 'merchant_refund_recovery', outcome, query_errors, deferred: 0 });
@@ -284,6 +284,25 @@ test('all conflicting sanitized samples from one read survive SQLite reopen', t 
       assert.doesNotMatch(JSON.stringify(sample), /private-dispute-id/);
     } finally { reopened.close(); }
   }
+  const { open } = setup(t);
+  const first = open();
+  try {
+    first.acceptWindow(100, 160, [{ id: 'fire', at: 150, status: 'firing' }], 160);
+    const duplicate = backlog(1, 152);
+    const agreeing = [backlog(1), duplicate, duplicate, terminal(151, 'degraded', 1), terminal(152, 'degraded', 1)];
+    assert.ok(first.observe(first.nextSample(160)!, 160, readEvidence(response(agreeing), { from: 100, through: 160 })));
+  } finally { first.close(); }
+  const reopened = open();
+  try {
+    const later = [backlog(0, 459), terminal(459, 'completed', 0)];
+    assert.ok(reopened.observe(reopened.nextSample(460)!, 460, readEvidence(response(later), { from: 160, through: 460 })));
+    const [previous, current] = reopened.report().incident!.observations;
+    assert.deepEqual(previous?.disputedEvidence?.backlog.map(row => row.at), [151, 152]);
+    assert.deepEqual(previous?.disputedEvidence?.recovery.map(row => row.at), [151, 152]);
+    assert.deepEqual(current?.disputedEvidence?.backlog.map(row => row.at), [459]);
+    assert.deepEqual(current?.disputedEvidence?.recovery.map(row => row.at), [459]);
+    assert.equal(current?.diagnosis, undefined);
+  } finally { reopened.close(); }
 });
 
 test('a recovery batch dispute survives later reads and a ledger reopen', async t => {

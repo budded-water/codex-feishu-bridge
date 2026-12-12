@@ -4,7 +4,7 @@ import { isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
 import { record } from '../types.js';
 import {
-  alertStatuses, channels, freshBacklog, isSecond, mergeBacklogBatch, mergeRecoveryBatch, validBacklog,
+  alertStatuses, batchSample, channels, freshBacklog, isSecond, mergeBacklogBatch, mergeRecoveryBatch, validBacklog,
   type BacklogBatches, type BacklogSample, type Binding, type Evaluation, type Evidence, type RecoveryBatch, type RecoverySample,
 } from './observer.js';
 
@@ -76,7 +76,7 @@ function readChannelErrors(value: unknown, total: number): RecoverySample['query
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const result: NonNullable<RecoverySample['queryErrorsByChannel']> = {};
   let sum = 0;
-  for (const [channel, counts] of Object.entries(value)) {
+  for (const [channel, counts] of Object.entries(value).sort(([left], [right]) => left.localeCompare(right))) {
     if (!oneOf(channel, channels) || !counts || typeof counts !== 'object' || Array.isArray(counts)) return undefined;
     let count = 0;
     for (const item of Object.values(counts)) {
@@ -92,6 +92,11 @@ function readChannelErrors(value: unknown, total: number): RecoverySample['query
 }
 
 export type EvidenceWindow = { from: number; through: number; run?: string };
+
+function retainSample<T>(batch: { observedSamples?: T[] }, sample: T): void {
+  const samples = batch.observedSamples ??= [];
+  if (!samples.some(row => JSON.stringify(row) === JSON.stringify(sample))) samples.push(sample);
+}
 
 export function readEvidence(value: unknown, window?: EvidenceWindow): Evidence {
   const supplement = window?.run === undefined ? undefined : { ...window, run: window.run };
@@ -156,7 +161,7 @@ export function readEvidence(value: unknown, window?: EvidenceWindow): Evidence 
   }
   for (const { run, ...sample } of backlog) {
     const batch = backlogBatches[run]?.[sample.channel];
-    if (batch?.disputed) (batch.conflictingSamples ??= []).push(sample);
+    if (batch) retainSample(batch, sample);
   }
   const tiedBacklog = recent && target.some(sample => sample.at === recent.at && sample.run !== recent.run);
   const selected = recent ? Object.values(backlogBatches[recent.run] ?? {}).filter(sample => sample.at > failedBacklogAt) : [];
@@ -169,23 +174,23 @@ export function readEvidence(value: unknown, window?: EvidenceWindow): Evidence 
   }
   for (const { run, ...sample } of terminal) {
     const batch = recoveryBatches[run];
-    if (batch?.disputed) (batch.conflictingSamples ??= []).push(sample);
+    if (batch) retainSample(batch, sample);
   }
   const invalidBacklog = invalidBacklogRead || tiedBacklog || selected.some(sample => sample.disputed);
   const batch: Evidence = invalidBacklog
     ? { backlog: [], unavailable: 'invalid-or-incomplete-source' }
-    : { backlog: selected, ...(recent && selected.length > 0 && { backlogRun: recent.run }) };
+    : { backlog: selected.map(batchSample), ...(recent && selected.length > 0 && { backlogRun: recent.run }) };
   batch.backlogBatches = backlogBatches;
   if (!supplement && invalidRecoveryRead) batch.unavailable = 'invalid-or-incomplete-source';
   if (!terminalSample) return batch;
   batch.recoveryBatches = recoveryBatches;
   if (supplement) return batch;
   const recoveryRun = terminalSample.run;
-  const { disputed, ...outcome } = recoveryBatches[recoveryRun]!;
-  if (disputed || recentTerminal.some(sample => sample.run !== terminalSample.run)) {
+  const outcome = recoveryBatches[recoveryRun]!;
+  if (outcome.disputed || recentTerminal.some(sample => sample.run !== terminalSample.run)) {
     return { ...batch, unavailable: 'invalid-or-incomplete-source' };
   }
-  return { ...batch, recovery: outcome, recoveryRun };
+  return { ...batch, recovery: batchSample(outcome), recoveryRun };
 }
 
 export async function readSls(config: ObserverConfig, kind: 'evaluations' | 'evidence', from: number, to: number): Promise<string> {
