@@ -26,6 +26,7 @@ The observer SHALL report verified fault evidence from the current incident even
 - **WHEN** the current read contains a source conflict
 - **THEN** the observer SHALL report any independently verified fault in the other source
 - **AND** it SHALL leave recovery unconfirmed and exclude disputed evidence from the diagnosis
+- **AND** distinct batches with an indistinguishable latest timestamp SHALL NOT be selected by row order
 
 #### Scenario: An observed batch is contradicted
 
@@ -38,4 +39,4 @@ The observer SHALL report verified fault evidence from the current incident even
 
 - **WHEN** the earlier follow-up lacks recorded coverage of its backlog or recovery batches
 - **THEN** that follow-up SHALL remain historical evidence and SHALL NOT satisfy the new two-batch closure check
-- **AND** its individually validated samples within a retained read window MAY contradict a later batch
+- **AND** its individually validated samples within a retained primary or supplemental read window MAY contradict a later batch

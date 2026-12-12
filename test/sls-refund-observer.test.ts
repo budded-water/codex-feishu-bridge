@@ -200,6 +200,8 @@ test('diagnosis rejects disputed counters and selects the latest valid independe
     { rows: [first, row(155, 'wechat_pay', 'invalid-tie', 0, 1)], expected: [{ at: 155, channel: 'wechat_pay' }] },
     { rows: [first, row(157, 'wechat_pay', 'disputed-later', 1), row(159, 'wechat_pay', 'disputed-later', 2)],
       expected: [{ at: 155, channel: 'wechat_pay' }] },
+    { rows: [first, row(159, 'wechat_pay', 'tied-a', 1), row(159, 'wechat_pay', 'tied-b', 2)],
+      expected: [{ at: 155, channel: 'wechat_pay' }] },
     { rows: [first, { __time__: '159', content: JSON.stringify({ scope: 'managed:local_product_order:native_case_refunds',
       event: 'merchant_refund_backlog', run_id: 'failed-monitor', outcome: 'failed' }) }],
       expected: [{ at: 155, channel: 'wechat_pay' }] },
@@ -237,6 +239,23 @@ test('contradictory terminals one second apart cannot complete an otherwise heal
     assert.equal(incident.observations.at(-1)?.state, 'unavailable');
     assert.equal(observer.nextClosureCheck(1200), undefined);
   } finally { observer.close(); }
+});
+
+test('different terminal batches in the same second cannot arbitrarily supply the diagnosis', t => {
+  const terminal = (at: number, run_id: string, channel: string) => ({ __time__: String(at),
+    content: JSON.stringify({ scope: 'managed:local_product_order:native_case_refunds', event: 'merchant_refund_recovery',
+      run_id, outcome: 'degraded', query_errors: 1, deferred: 0, query_errors_by_channel: { [channel]: { unavailable: 1 } } }) });
+  const tied = [terminal(156, 'a', 'alipay'), terminal(156, 'b', 'wechat_pay')];
+  for (const rows of [tied, [...tied].reverse(), [...tied, terminal(152, 'older', 'wechat_pay')]]) {
+    const observer = setup(t).open();
+    try {
+      observer.acceptWindow(100, 160, [{ id: 'fire', at: 150, status: 'firing' }], 160);
+      observer.observe(observer.nextSample(160)!, 160, readEvidence(response(rows)));
+      const sample = observer.report().incident?.observations[0];
+      assert.equal(sample?.state, 'unavailable');
+      assert.equal(sample?.diagnosis?.recovery?.at, rows.length === 3 ? 152 : undefined);
+    } finally { observer.close(); }
+  }
 });
 
 test('a recovery batch dispute survives later reads and a ledger reopen', async t => {
@@ -308,7 +327,7 @@ test('closure and historical diagnoses reconcile observed batches across SQLite 
     { name: 'previous non-selected terminal disqualifies a contradictory final result',
       first: [terminal(1021, 'a', 'degraded'), terminal(1022, 'b', 'completed')],
       last: [terminal(1059, 'a', 'completed')],
-      states: ['healthy', 'unavailable'] },
+      states: ['healthy', 'unavailable'], historicalDisputeAt: 1021 },
     { name: 'historical display withdraws a previously reported fault for a disputed batch',
       first: [terminal(1021, 'a', 'degraded')],
       last: [terminal(1059, 'a', 'completed')],
@@ -380,6 +399,10 @@ test('closure and historical diagnoses reconcile observed batches across SQLite 
       assert.equal(incident.observations[example.malformedInitial ? 1 : 0]?.diagnosis?.recovery, undefined);
       assert.equal(incident.observations.at(-1)?.diagnosis?.recovery?.at, example.diagnosticAt);
       if (example.originalFaultAt) assert.equal(incident.observations[0]?.originalFaultRecovery?.at, example.originalFaultAt);
+      if (example.historicalDisputeAt) {
+        assert.ok(incident.observations[0]?.disputedEvidence?.recovery.some(sample => sample.at === example.historicalDisputeAt &&
+          sample.outcome === 'degraded'));
+      }
       if (example.name.startsWith('historical')) {
         const original = incident.observations[0]?.originalRecovery;
         assert.equal(original?.assessment.state, 'issue');
@@ -1031,4 +1054,30 @@ test('the final query supplements only the missing channel of the same batch wit
       assert.doesNotMatch(JSON.stringify(final), /cutoff-batch|another-batch|healthy-final/);
     } finally { reopened.close(); }
   });
+});
+
+test('a bounded legacy companion can contradict a batch without appearing as a verified match', t => {
+  const { open } = setup(t);
+  let observer = open();
+  const backlog = (at: number, channel: string, pending = 0) => ({ __time__: String(at),
+    content: JSON.stringify({ scope: 'managed:local_product_order:native_case_refunds', event: 'merchant_refund_backlog',
+      run_id: 'target', channel, outcome: 'completed', pending, queryable: pending, missing_channel_identity: 0,
+      oldest_age_seconds: pending ? 1800 : 0 }) });
+  try {
+    observer.acceptWindow(100, 160, [{ id: 'fire', at: 150, status: 'firing' }], 160);
+    observer.observe(observer.nextSample(1040)!, 1040,
+      readEvidence(response([backlog(1021, 'wechat_pay', 1), backlog(1021, 'alipay')])));
+    observer.acceptWindow(160, 1062, [{ id: 'quiet', at: 1061, status: 'inactive' }], 1070);
+    const primary = readEvidence(response([backlog(1058, 'alipay')]));
+    const [matched] = readEvidence(response([backlog(1063, 'wechat_pay')])).backlog;
+    observer.observe(observer.nextSample(1070)!, 1070, { backlog: primary.backlog, backlogRun: primary.backlogRun,
+      backlogSupplement: { channel: 'wechat_pay', through: 1066, status: 'matched', row: matched! } });
+    observer.close();
+    observer = open();
+    const [earlier, final] = observer.report().incident!.observations;
+    assert.equal(earlier?.diagnosis, undefined);
+    assert.equal(earlier?.originalFaultBacklog?.[0]?.pending, 1);
+    assert.equal(final?.backlogSupplement?.status, 'unavailable');
+    assert.equal(final?.originalBacklogSupplement?.row.at, 1063);
+  } finally { observer.close(); }
 });

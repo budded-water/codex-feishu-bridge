@@ -1,9 +1,9 @@
-import { evidenceMaxAgeSeconds, freshBacklog, type BacklogSupplement, type DueSample, type RefundObserver, type Evidence } from './observer.js';
+import { backlogSupplementSeconds, evidenceMaxAgeSeconds, freshBacklog, type BacklogSupplement, type DueSample,
+  type RefundObserver, type Evidence } from './observer.js';
 import { readEvaluations, readEvidence, readSls, type EvidenceWindow, type ObserverConfig } from './sls-source.js';
 
 const overlapSeconds = 120;
 const maxCatchupSeconds = 15 * 60;
-const diagnosticSeconds = 15;
 export const logDelaySeconds = 60;
 
 export function evidenceFrom(value: unknown, window?: EvidenceWindow): Evidence {
@@ -16,7 +16,7 @@ async function readBacklogSupplement(evidence: Evidence, sample: DueSample, now:
   read: typeof readSls, canContinue: () => boolean): Promise<Pick<Evidence, 'backlogSupplement' | 'supplementBacklogBatches' | 'supplementRecoveryBatches'> | undefined> {
   const [known] = evidence.backlog;
   const from = sample.evidenceThrough;
-  const through = Math.min(now, from + diagnosticSeconds);
+  const through = Math.min(now, from + backlogSupplementSeconds);
   if (sample.slot !== 2 || !evidence.backlogRun || evidence.backlog.length !== 1 || !known ||
     !freshBacklog(known, now, sample.firing + 1, from) || from >= through || !canContinue()) return;
   const channel = known.channel === 'wechat_pay' ? 'alipay' : 'wechat_pay';
