@@ -16,7 +16,7 @@ export type RecoveryBatch = RecoverySample & { disputed?: true };
 export type Evidence = { backlog: BacklogSample[]; recovery?: RecoverySample; backlogRun?: string; recoveryRun?: string;
   unavailable?: 'source-query-failed' | 'invalid-or-incomplete-source'; backlogSupplement?: BacklogSupplement;
   recoveryBatches?: Record<string, RecoveryBatch>; supplementRecoveryBatches?: Record<string, RecoveryBatch>;
-  observedFaultRecovery?: RecoverySample };
+  observedFaultRecovery?: RecoverySample; diagnosticBacklog?: BacklogSample[] };
 type Assessment = {
   state: 'healthy' | 'issue' | 'unavailable';
   reason?: Evidence['unavailable'] | 'insufficient-fresh-evidence';
@@ -75,6 +75,10 @@ function qualifyRecovery(evidence: Evidence, batches: Record<string, RecoveryBat
     ? { ...evidence, recovery: { ...recovery, queryErrorsByChannel: undefined } } : evidence;
 }
 
+export function backlogHasFault(sample: BacklogSample): boolean {
+  return sample.oldestSeconds > backlogThreshold || sample.missing > 0;
+}
+
 function recoveryHasFault(recovery: RecoverySample): boolean {
   return recovery.outcome !== 'completed' || recovery.queryErrors > 0 || recovery.deferred > 0;
 }
@@ -101,8 +105,8 @@ function assess(evidence: Evidence, now: number, lower: number, through: number)
 }
 
 function diagnose(evidence: Evidence, batches: Record<string, RecoveryBatch>, observed: number, opened: number, through: number) {
-  const backlog = evidence.backlogRun
-    ? evidence.backlog.filter(sample => freshBacklog(sample, observed, opened, through)) : [];
+  const backlog = (evidence.diagnosticBacklog ?? (evidence.backlogRun ? evidence.backlog : []))
+    .filter(sample => freshBacklog(sample, observed, opened, through));
   let recovery = evidence.recoveryRun && freshRecovery(evidence.recovery, observed, opened, through) &&
     recoveryHasFault(evidence.recovery) ? evidence.recovery : undefined;
   if (!recovery) {
@@ -117,7 +121,7 @@ function diagnose(evidence: Evidence, batches: Record<string, RecoveryBatch>, ob
   const signals = issueSignals(backlog, recovery);
   if (!signals.length) return undefined;
   return {
-    backlog: backlog.filter(sample => sample.oldestSeconds > backlogThreshold || sample.missing > 0),
+    backlog: backlog.filter(backlogHasFault),
     recovery: signals.includes('recovery-job-unhealthy') ? recovery : undefined,
     signals,
   };

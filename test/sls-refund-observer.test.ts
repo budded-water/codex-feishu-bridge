@@ -27,7 +27,7 @@ function samples(at: number, oldestSeconds = 0, missing = 0): Evidence {
     recovery, recoveryRun, recoveryBatches: { [recoveryRun]: recovery }, backlogRun: 'backlog-' + at,
   };
 }
-function response(data: Record<string, unknown>[], progress = 'Complete') {
+function response<Row>(data: Row[], progress = 'Complete') {
   return { meta: { progress, isAccurate: true, count: data.length }, data };
 }
 
@@ -158,6 +158,27 @@ test('a conflicting backlog batch leaves the verified recovery failure available
     assert.deepEqual(sample?.diagnosis, { backlog: [],
       recovery: { at: 152, outcome: 'degraded', queryErrors: 1, deferred: 0, queryErrorsByChannel: { wechat_pay: 1 } },
       signals: ['recovery-job-unhealthy'] });
+  } finally { observer.close(); }
+});
+
+test('a newer partial batch leaves a verified dated fault on the other channel', t => {
+  const observer = setup(t).open();
+  const row = (at: number, channel: 'wechat_pay' | 'alipay', run: string, pending: number) => ({
+    __time__: String(at),
+    content: JSON.stringify({ scope: 'managed:local_product_order:native_case_refunds', event: 'merchant_refund_backlog',
+      run_id: run, channel, outcome: 'completed', pending, queryable: pending,
+      missing_channel_identity: 0, oldest_age_seconds: pending ? 1800 : 0 }),
+  });
+  try {
+    observer.acceptWindow(100, 160, [
+      { id: 'fire', at: 150, status: 'firing' }, { id: 'repeat', at: 157, status: 'firing' },
+    ], 165);
+    const evidence = readEvidence(response([row(155, 'wechat_pay', 'earlier-batch', 1), row(159, 'alipay', 'later-batch', 0)]));
+    assert.ok(observer.observe(observer.nextSample(165)!, 165, evidence));
+    const sample = observer.report().incident?.observations[0];
+    assert.equal(sample?.state, 'unavailable');
+    assert.deepEqual(sample?.evidence.backlog.map(row => row.channel), ['alipay']);
+    assert.deepEqual(sample?.diagnosis?.backlog.map(({ at, channel }) => ({ at, channel })), [{ at: 155, channel: 'wechat_pay' }]);
   } finally { observer.close(); }
 });
 
@@ -858,6 +879,9 @@ test('the final query supplements only the missing channel of the same batch wit
       primary: response([original.data[0]!, conflictingRecovery]),
       extra: response([entry(1006, { ...JSON.parse(same.content), pending: 'invalid' }),
         { ...original.data[1]!, __time__: '1008' }]), dispute: true },
+    { name: 'non-object companion row does not hide a verified terminal contradiction', status: 'unavailable',
+      primary: response([original.data[0]!, conflictingRecovery]),
+      extra: response([null, { ...original.data[1]!, __time__: '1008' }]), dispute: true },
     { name: 'unrelated batch alone', status: 'not-found', extra: response([other]) },
     { name: 'incomplete source', status: 'unavailable', extra: response([same], 'Incomplete') },
     { name: 'a newer row cannot conceal inconsistent counters', status: 'unavailable', extra: response([inconsistent, same]) },

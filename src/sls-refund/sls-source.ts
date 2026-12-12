@@ -4,7 +4,7 @@ import { isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
 import { record } from '../types.js';
 import {
-  alertStatuses, channels, freshBacklog, isSecond, mergeRecoveryBatch,
+  alertStatuses, backlogHasFault, channels, freshBacklog, isSecond, mergeRecoveryBatch,
   type BacklogSample, type Binding, type Channel, type Evaluation, type Evidence, type RecoveryBatch, type RecoverySample,
 } from './observer.js';
 
@@ -43,7 +43,7 @@ export function parseObserverConfig(value: unknown, mode: Binding['mode']): Obse
   return { binding, aliyun: { executable, profile } };
 }
 
-function completeRows(value: unknown): Record<string, unknown>[] {
+function completeRows(value: unknown): unknown[] {
   let payload: Record<string, unknown>;
   try { payload = record(typeof value === 'string' ? JSON.parse(value) : value); }
   catch { throw new Error('SLS response is not valid JSON'); }
@@ -54,19 +54,21 @@ function completeRows(value: unknown): Record<string, unknown>[] {
     (meta.count !== undefined && second(meta.count) !== rows.length)) {
     throw new Error('SLS response is incomplete or reached the bounded query limit');
   }
-  return rows.map(value => {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid SLS log row');
-    return record(value);
-  });
+  return rows;
+}
+
+function logRow(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid SLS log row');
+  return record(value);
 }
 
 export function readEvaluations(value: unknown, binding: Binding): Evaluation[] {
   return completeRows(value).map(row => {
-    const { AlertID: id, AlertName: name, AlertStatus: status } = row;
+    const { AlertID: id, AlertName: name, AlertStatus: status, __time__: at } = logRow(row);
     if (name !== binding.rule || typeof id !== 'string' || !oneOf(status, alertStatuses)) {
       throw new Error('SLS evaluation identity or status is outside the registered rule');
     }
-    return { id, at: second(row.__time__), status };
+    return { id, at: second(at), status };
   });
 }
 
@@ -97,8 +99,9 @@ export function readEvidence(value: unknown, window?: EvidenceWindow): Evidence 
   let failedBacklogAt = -1;
   let unavailableSupplement = false;
   const terminal: ({ run: string } & RecoverySample)[] = [];
-  for (const row of completeRows(value)) {
+  for (const valueRow of completeRows(value)) {
     try {
+      const row = logRow(valueRow);
       const at = second(row.__time__);
       if (window && (at < window.from || at >= window.through)) {
         if (supplement) throw new Error('Out-of-window refund supplement');
@@ -171,6 +174,19 @@ export function readEvidence(value: unknown, window?: EvidenceWindow): Evidence 
   const batch: Evidence = invalidBacklog
     ? { backlog: [], unavailable: 'invalid-or-incomplete-source' }
     : { backlog: [...accepted.values()], ...(recent && accepted.size > 0 && { backlogRun: fingerprint(recent.run) }) };
+  if (!supplement) {
+    const diagnosticBacklog: BacklogSample[] = [];
+    for (const channel of channels) {
+      const rows = backlog.filter(sample => sample.channel === channel && sample.at > failedBacklogAt);
+      const latest = rows.reduce<typeof backlog[number] | undefined>((prior, row) => !prior || row.at > prior.at ? row : prior, undefined);
+      if (!latest || rows.some(row => (row.at === latest.at || row.run === latest.run) &&
+        (row.run !== latest.run || row.pending !== latest.pending || row.queryable !== latest.queryable ||
+          row.missing !== latest.missing || row.oldestSeconds !== latest.oldestSeconds))) continue;
+      const { run: _run, ...sample } = latest;
+      if (backlogHasFault(sample) && freshBacklog(sample, sample.at, sample.at, sample.at + 1)) diagnosticBacklog.push(sample);
+    }
+    if (diagnosticBacklog.length) batch.diagnosticBacklog = diagnosticBacklog;
+  }
   if (!terminalSample) return batch;
   batch.recoveryBatches = recoveryBatches;
   if (supplement) return batch;
