@@ -16,13 +16,14 @@ The observer SHALL report verified fault evidence from the current incident even
 - **THEN** the observer SHALL retain its validated aggregate outcome and omit channel attribution
 
 
-#### Scenario: The final read lacks samples and the preceding observation is still recent
-
-- **WHEN** a current incident's final read supplies no usable samples and its preceding observation retains a verified fault inside the final diagnostic window without conflicting source evidence
-- **THEN** the observer SHALL retain the dated fault diagnosis alongside the final unavailable assessment
-
 #### Scenario: One evidence source returns a conflicting batch
 
 - **WHEN** the current read contains a source conflict
 - **THEN** the observer SHALL report any independently verified fault in the other source
 - **AND** it SHALL leave recovery unconfirmed and exclude disputed evidence from the diagnosis
+
+#### Scenario: A disputed recovery batch appears again
+
+- **WHEN** one recovery batch has conflicting terminal outcomes in an observed window or across retained observations of the incident
+- **THEN** the observer SHALL exclude that batch from diagnosis and closure
+- **AND** a restart SHALL preserve the dispute for the remaining incident observations

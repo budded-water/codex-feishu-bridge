@@ -13,7 +13,8 @@ export type BacklogSupplement = { channel: Channel; through: number } & (
 export type RecoverySample = { at: number; outcome: 'completed' | 'degraded' | 'failed' | 'timeout' | 'overlap_skipped'; queryErrors: number; deferred: number;
   queryErrorsByChannel?: Partial<Record<Channel, number>> };
 export type Evidence = { backlog: BacklogSample[]; recovery?: RecoverySample; backlogRun?: string; recoveryRun?: string;
-  unavailable?: 'source-query-failed' | 'invalid-or-incomplete-source'; backlogSupplement?: BacklogSupplement };
+  unavailable?: 'source-query-failed' | 'invalid-or-incomplete-source'; backlogSupplement?: BacklogSupplement;
+  disputedRecoveryRuns?: string[] };
 type Assessment = {
   state: 'healthy' | 'issue' | 'unavailable';
   reason?: Evidence['unavailable'] | 'insufficient-fresh-evidence';
@@ -38,6 +39,14 @@ export function freshBacklog(row: BacklogSample, now: number, lower: number, thr
 
 function freshRecovery(row: RecoverySample | undefined, now: number, lower: number, through: number): row is RecoverySample {
   return row !== undefined && fresh(row.at, now, lower, through) && isSecond(row.queryErrors) && isSecond(row.deferred);
+}
+
+export function sameRecoveryOutcome(a: RecoverySample, b: RecoverySample): boolean {
+  return a.outcome === b.outcome && a.queryErrors === b.queryErrors && a.deferred === b.deferred;
+}
+
+export function sameRecoveryChannelCounts(a: RecoverySample, b: RecoverySample): boolean {
+  return channels.every(channel => a.queryErrorsByChannel?.[channel] === b.queryErrorsByChannel?.[channel]);
 }
 
 function issueSignals(backlog: BacklogSample[], recovery?: RecoverySample): Assessment['signals'] {
@@ -67,12 +76,12 @@ function diagnose(evidence: Evidence, observed: number, opened: number, through:
   const recovery = evidence.recoveryRun && freshRecovery(evidence.recovery, observed, opened, through)
     ? evidence.recovery : undefined;
   const signals = issueSignals(backlog, recovery);
-  const diagnosis = signals.length ? {
+  if (!signals.length) return undefined;
+  return {
     backlog: backlog.filter(sample => sample.oldestSeconds > backlogThreshold || sample.missing > 0),
     recovery: signals.includes('recovery-job-unhealthy') ? recovery : undefined,
     signals,
-  } : undefined;
-  return { diagnosis, hasEvidence: backlog.length > 0 || recovery !== undefined };
+  };
 }
 
 export class RefundObserver {
@@ -313,11 +322,31 @@ export class RefundObserver {
     return { incident: incident.id, slot, firing: incident.last_firing, dueAt: incident.detected + followups[slot], evidenceThrough };
   }
 
-  observe(expected: DueSample, now: number, evidence: Evidence, closureCheckAt?: number): boolean {
+  private qualifyRecovery(incident: string, evidence: Evidence): Evidence {
+    const { recoveryRun, recovery } = evidence;
+    if (!recoveryRun || !recovery) return evidence;
+    const rows = this.db.prepare('SELECT body FROM observations WHERE incident=?').all(incident) as { body: string }[];
+    const previous = rows.map(row => JSON.parse(row.body) as Evidence);
+    const matching = previous.flatMap(sample => sample.recoveryRun === recoveryRun && sample.recovery ? [sample.recovery] : []);
+    if (previous.some(sample => sample.disputedRecoveryRuns?.includes(recoveryRun)) ||
+      matching.some(sample => !sameRecoveryOutcome(sample, recovery))) {
+      return {
+        ...evidence, recovery: undefined, recoveryRun: undefined, unavailable: 'invalid-or-incomplete-source',
+        disputedRecoveryRuns: [...new Set([...(evidence.disputedRecoveryRuns ?? []), recoveryRun])],
+      };
+    }
+    if (recovery.queryErrorsByChannel && matching.some(sample => !sameRecoveryChannelCounts(sample, recovery))) {
+      return { ...evidence, recovery: { ...recovery, queryErrorsByChannel: undefined } };
+    }
+    return evidence;
+  }
+
+  observe(expected: DueSample, now: number, source: Evidence, closureCheckAt?: number): boolean {
     return this.transaction(() => {
       const sample = this.nextSample(now);
       if (!sample || sample.incident !== expected.incident || sample.slot !== expected.slot || sample.firing !== expected.firing ||
         sample.evidenceThrough !== expected.evidenceThrough) return false;
+      const evidence = this.qualifyRecovery(sample.incident, source);
       const result = assess(evidence, now, sample.firing + 1, sample.evidenceThrough);
       this.db.prepare('INSERT INTO observations VALUES (?,?,?,?,?,?,?)')
         .run(sample.incident, sample.slot, now, sample.firing, JSON.stringify(evidence), JSON.stringify(result), sample.evidenceThrough);
@@ -357,19 +386,11 @@ export class RefundObserver {
   private observations(incident: Incident) {
     return (this.db.prepare('SELECT slot,observed,body,assessment,evidence_through FROM observations WHERE incident=? ORDER BY slot')
       .all(incident.id) as { slot: number; observed: number; body: string; assessment: string; evidence_through: number | null }[])
-      .map(({ slot, observed, body, assessment, evidence_through }, index, rows) => {
+      .map(({ slot, observed, body, assessment, evidence_through }) => {
         const evidence = JSON.parse(body) as Evidence;
         const { backlog, recovery, backlogSupplement } = evidence;
         const result = JSON.parse(assessment) as Assessment;
-        const through = evidence_through ?? observed + 1;
-        const current = diagnose(evidence, observed, incident.opened, through);
-        let diagnosis = current.diagnosis;
-        const previous = rows[index - 1];
-        if (!current.hasEvidence && result.state === 'unavailable' && evidence.unavailable !== 'invalid-or-incomplete-source' && previous) {
-          const previousThrough = previous.evidence_through ?? previous.observed + 1;
-          diagnosis = diagnose(JSON.parse(previous.body) as Evidence, observed, incident.opened,
-            Math.min(through, previousThrough)).diagnosis;
-        }
+        const diagnosis = diagnose(evidence, observed, incident.opened, evidence_through ?? observed + 1);
         return { slot, observed, evidenceThrough: evidence_through, ...result, evidence: { backlog, recovery },
           ...(diagnosis && { diagnosis }), ...(backlogSupplement && { backlogSupplement }) };
       });

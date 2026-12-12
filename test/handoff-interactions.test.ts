@@ -3155,10 +3155,14 @@ test('repeated refund firings retain a dated diagnostic in the existing owner-pr
     assert.equal(notices().length, 2);
     assert.equal(first!.options!.matterCard!.anchor, original);
     assert.equal(followup!.options!.matterCard!.anchor, original);
-    assert.match(followup!.text, /00:17:21Z · 微信支付 · 待处理 1/);
-    assert.match(followup!.text, /00:17:22Z · 恢复 Job · 降级 · 查询错误 1（微信支付 1）/);
+    if (lostFinalRead) {
+      assert.match(followup!.text, /诊断查询失败/);
+      assert.doesNotMatch(followup!.text, /00:17:21Z|00:17:22Z/);
+    } else {
+      assert.match(followup!.text, /00:17:21Z · 微信支付 · 待处理 1/);
+      assert.match(followup!.text, /00:17:22Z · 恢复 Job · 降级 · 查询错误 1（微信支付 1）/);
+    }
     assert.match(followup!.text, /当前证据未能确认恢复/);
-    if (lostFinalRead) assert.match(followup!.text, /诊断查询失败/);
     assert.doesNotMatch(followup!.text, /private-recovery|private-backlog|signature_error/);
     assert.equal(h.admission.store.requests().length, 0);
     assert.equal(h.codex.calls.length, 0);

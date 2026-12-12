@@ -3,8 +3,10 @@ import { execFile } from 'node:child_process';
 import { isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
 import { record } from '../types.js';
-import { alertStatuses, channels, freshBacklog, isSecond, type BacklogSample, type Binding, type Channel,
-  type Evaluation, type Evidence, type RecoverySample } from './observer.js';
+import {
+  alertStatuses, channels, freshBacklog, isSecond, sameRecoveryChannelCounts, sameRecoveryOutcome,
+  type BacklogSample, type Binding, type Channel, type Evaluation, type Evidence, type RecoverySample,
+} from './observer.js';
 
 const exec = promisify(execFile);
 const maxRows = 100;
@@ -146,17 +148,25 @@ export function readEvidence(value: unknown, supplement?: { run: string; from: n
   const latestTerminalAt = Math.max(-1, ...terminal.map(sample => sample.at));
   const recentTerminal = terminal.filter(sample => sample.at === latestTerminalAt);
   const terminalSample = recentTerminal[0];
-  const unambiguous = terminalSample && recentTerminal.every(sample => sample.run === terminalSample.run &&
-    sample.outcome === terminalSample.outcome && sample.queryErrors === terminalSample.queryErrors && sample.deferred === terminalSample.deferred);
+  const byRun = new Map<string, RecoverySample>();
+  const disputedRuns = new Set<string>();
+  for (const sample of terminal) {
+    const previous = byRun.get(sample.run);
+    if (!previous) byRun.set(sample.run, sample);
+    else if (!sameRecoveryOutcome(sample, previous)) disputedRuns.add(sample.run);
+  }
   const invalidBacklog = tiedBacklog || conflicts.size > 0;
   const batch: Evidence = invalidBacklog
     ? { backlog: [], unavailable: 'invalid-or-incomplete-source' }
     : { backlog: [...accepted.values()], ...(recent && accepted.size > 0 && { backlogRun: fingerprint(recent.run) }) };
-  if (terminalSample && !unambiguous) return { ...batch, unavailable: 'invalid-or-incomplete-source' };
-  if (!unambiguous) return batch;
+  if (disputedRuns.size) batch.disputedRecoveryRuns = [...disputedRuns].map(fingerprint);
+  if (!terminalSample) return batch;
+  if (disputedRuns.has(terminalSample.run) || recentTerminal.some(sample => sample.run !== terminalSample.run)) {
+    return { ...batch, unavailable: 'invalid-or-incomplete-source' };
+  }
   const { run, queryErrorsByChannel, ...recovery } = terminalSample;
-  const channelErrorsAgree = queryErrorsByChannel && recentTerminal.every(sample =>
-    channels.every(channel => sample.queryErrorsByChannel?.[channel] === queryErrorsByChannel[channel]));
+  const channelErrorsAgree = queryErrorsByChannel && terminal
+    .filter(sample => sample.run === run).every(sample => sameRecoveryChannelCounts(sample, terminalSample));
   return { ...batch, recovery: { ...recovery, ...(channelErrorsAgree && { queryErrorsByChannel }) }, recoveryRun: fingerprint(run) };
 }
 

@@ -98,8 +98,8 @@ test('missing identity, both predicates and incomplete observations have distinc
 });
 
 test('optional error attribution cannot hide or manufacture a recovery result', () => {
-  const row = (counts?: unknown) => ({
-    __time__: '120',
+  const row = (counts?: unknown, at = 120) => ({
+    __time__: String(at),
     content: JSON.stringify({
       scope: 'managed:local_product_order:native_case_refunds',
       event: 'merchant_refund_recovery', run_id: 'batch', outcome: 'degraded', query_errors: 1, deferred: 0,
@@ -109,7 +109,7 @@ test('optional error attribution cannot hide or manufacture a recovery result', 
   const observed = row({ wechat_pay: { signature_error: 1 } });
   assert.deepEqual(readEvidence(response([observed])).recovery?.queryErrorsByChannel, { wechat_pay: 1 });
   for (const rows of [[row({ wechat_pay: { signature_error: 2 } })], [observed, row()],
-    [observed, row({ alipay: { unavailable: 1 } })]]) {
+    [observed, row({ alipay: { unavailable: 1 } }, 121)]]) {
     const evidence = readEvidence(response(rows));
     assert.equal(evidence.recovery?.outcome, 'degraded');
     assert.equal(evidence.recovery?.queryErrors, 1);
@@ -160,32 +160,58 @@ test('a conflicting backlog batch leaves the verified recovery failure available
   } finally { observer.close(); }
 });
 
-test('a final read can reuse recent faults while conflict and expiry invalidate fallback', async t => {
-  const badCount = { at: 1082, channel: 'wechat_pay' as const, pending: 0, queryable: 1, missing: 0, oldestSeconds: 0 };
-  const priorBatch = { event: 'merchant_refund_backlog', scope: 'managed:local_product_order:native_case_refunds',
-    run_id: 'batch', channel: 'wechat_pay', outcome: 'completed', pending: 1, queryable: 1, missing_channel_identity: 0,
-    oldest_age_seconds: 1800 };
-  const backlogRow = (pending: number) => ({ __time__: '1040', content: JSON.stringify({ ...priorBatch, pending }) });
-  const failedRead: Evidence = { backlog: [], unavailable: 'source-query-failed' };
-  for (const { name, at, final, expectFault } of [
-    { name: 'expired prior evidence', at: 760, final: failedRead, expectFault: false },
-    { name: 'final query failure', at: 1040, final: failedRead, expectFault: true },
-    { name: 'only unusable counters', at: 1040, final: { backlog: [badCount], backlogRun: 'new-batch' }, expectFault: true },
-    { name: 'contradictory input repeats the prior batch', at: 1040,
-      final: readEvidence(response([backlogRow(1), backlogRow(2)])), expectFault: false },
-  ]) await t.test(name, t => {
-    const observer = setup(t).open();
+test('contradictory terminals one second apart cannot complete an otherwise healthy incident', t => {
+  const observer = setup(t).open();
+  try {
+    observer.acceptWindow(100, 160, [{ id: 'fire', at: 150, status: 'firing' }], 160);
+    assert.ok(observer.observe(observer.nextSample(460)!, 460, samples(459)));
+    observer.acceptWindow(160, 1005, [{ id: 'quiet', at: 1003, status: 'inactive' }], 1060);
+    const row = (at: number, entry: Record<string, unknown>) => ({
+      __time__: String(at),
+      content: JSON.stringify({ scope: 'managed:local_product_order:native_case_refunds', ...entry }),
+    });
+    const data = [
+      ...channels.map(channel => row(1000, { event: 'merchant_refund_backlog', run_id: 'healthy-backlog', channel,
+        outcome: 'completed', pending: 0, queryable: 0, missing_channel_identity: 0, oldest_age_seconds: 0 })),
+      row(1001, { event: 'merchant_refund_recovery', run_id: 'conflicting', outcome: 'degraded', query_errors: 1, deferred: 0 }),
+      row(1002, { event: 'merchant_refund_recovery', run_id: 'conflicting', outcome: 'completed', query_errors: 0, deferred: 0 }),
+    ];
+    assert.ok(observer.observe(observer.nextSample(1060)!, 1060, readEvidence(response(data))));
+    const incident = observer.report().incident!;
+    assert.equal(incident.state, 'needs-attention');
+    assert.equal(incident.observations.at(-1)?.state, 'unavailable');
+    assert.equal(observer.nextClosureCheck(1200), undefined);
+  } finally { observer.close(); }
+});
+
+test('a recovery batch dispute survives later reads and a ledger reopen', async t => {
+  const row = (at: number, outcome: 'completed' | 'degraded', run_id = 'disputed-batch') => ({
+    __time__: String(at),
+    content: JSON.stringify({
+      scope: 'managed:local_product_order:native_case_refunds',
+      event: 'merchant_refund_recovery', run_id, outcome, query_errors: Number(outcome === 'degraded'), deferred: 0,
+    }),
+  });
+  for (const run of ['disputed-batch', 'verified-next-batch']) await t.test(run, t => {
+    const { open } = setup(t);
+    let observer = open();
     try {
-      observer.acceptWindow(100, 180, [{ id: 'first', at: 120, status: 'firing' }], 180);
-      const previous = at === 1040 ? readEvidence(response([backlogRow(1)])) : samples(at, 1800);
-      assert.ok(observer.observe(observer.nextSample(at + 5)!, at + 5, previous));
-      observer.acceptWindow(180, 1090, [{ id: 'repeat', at: 1080, status: 'firing' }], 1100);
-      assert.ok(observer.observe(observer.nextSample(1100)!, 1100, final));
-      const notice = observer.pendingNotices()[0]!;
-      assert.equal(notice.state, 'needs-attention');
-      assert.equal(notice.observation?.state, 'unavailable');
-      assert.equal(notice.observation?.diagnosis?.backlog[0]?.at, expectFault ? 1040 : undefined);
-      assert.equal(notice.observation?.diagnosis?.recovery, undefined);
+      observer.acceptWindow(100, 160, [{ id: 'first', at: 150, status: 'firing' }], 160);
+      const conflict = readEvidence(response([row(1041, 'degraded'), row(1042, 'completed')]));
+      assert.equal(conflict.recovery, undefined);
+      assert.equal(conflict.disputedRecoveryRuns?.length, 1);
+      assert.ok(observer.observe(observer.nextSample(1050)!, 1050, conflict));
+      observer.close();
+      observer = open();
+
+      observer.acceptWindow(160, 1061, [{ id: 'repeat', at: 1058, status: 'firing' }], 1070);
+      const evidence = readEvidence(response([row(1041, 'degraded', run)]));
+      assert.ok(observer.observe(observer.nextSample(1070)!, 1070, evidence));
+      const report = observer.report().incident!;
+      assert.equal(report.state, 'needs-attention');
+      assert.equal(report.observations.at(-1)?.state, 'unavailable');
+      assert.equal(report.observations.at(-1)?.diagnosis?.recovery?.at,
+        run === 'verified-next-batch' ? 1041 : undefined);
     } finally { observer.close(); }
   });
 });
