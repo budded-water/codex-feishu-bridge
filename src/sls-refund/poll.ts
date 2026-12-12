@@ -13,7 +13,7 @@ export function evidenceFrom(value: unknown, window?: EvidenceWindow): Evidence 
 }
 
 async function readBacklogSupplement(evidence: Evidence, sample: DueSample, now: number, config: ObserverConfig,
-  read: typeof readSls, canContinue: () => boolean): Promise<Pick<Evidence, 'backlogSupplement' | 'supplementRecoveryBatches'> | undefined> {
+  read: typeof readSls, canContinue: () => boolean): Promise<Pick<Evidence, 'backlogSupplement' | 'supplementBacklogBatches' | 'supplementRecoveryBatches'> | undefined> {
   const [known] = evidence.backlog;
   const from = sample.evidenceThrough;
   const through = Math.min(now, from + diagnosticSeconds);
@@ -26,7 +26,7 @@ async function readBacklogSupplement(evidence: Evidence, sample: DueSample, now:
     const row = extra.backlog.find(row => row.channel === channel);
     const backlogSupplement: BacklogSupplement = extra.unavailable ? { ...target, status: 'unavailable' }
       : row ? { ...target, status: 'matched', row } : { ...target, status: 'not-found' };
-    return { backlogSupplement, supplementRecoveryBatches: extra.recoveryBatches };
+    return { backlogSupplement, supplementBacklogBatches: extra.backlogBatches, supplementRecoveryBatches: extra.recoveryBatches };
   } catch { return { backlogSupplement: { ...target, status: 'unavailable' } }; }
 }
 

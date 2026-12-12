@@ -19,12 +19,14 @@ function setup(t: TestContext) {
 function samples(at: number, oldestSeconds = 0, missing = 0): Evidence {
   const recovery = { at, outcome: 'completed' as const, queryErrors: 0, deferred: 0 };
   const recoveryRun = 'recovery-' + at;
+  const backlogRun = 'backlog-' + at;
+  const backlog = channels.map((channel, i) => ({
+    channel, at, pending: i ? 0 : Number(oldestSeconds > 0) + missing, queryable: i ? 0 : Number(oldestSeconds > 0),
+    missing: i ? 0 : missing, oldestSeconds: i ? 0 : oldestSeconds,
+  }));
   return {
-    backlog: channels.map((channel, i) => ({
-      channel, at, pending: i ? 0 : Number(oldestSeconds > 0) + missing, queryable: i ? 0 : Number(oldestSeconds > 0),
-      missing: i ? 0 : missing, oldestSeconds: i ? 0 : oldestSeconds,
-    })),
-    recovery, recoveryRun, recoveryBatches: { [recoveryRun]: recovery }, backlogRun: 'backlog-' + at,
+    backlog, backlogRun, backlogBatches: { [backlogRun]: Object.fromEntries(backlog.map(row => [row.channel, row])) },
+    recovery, recoveryRun, recoveryBatches: { [recoveryRun]: recovery },
   };
 }
 function response<Row>(data: Row[], progress = 'Complete') {
@@ -195,6 +197,7 @@ test('diagnosis rejects disputed counters and selects the latest valid independe
     { rows: [first, row(159, 'wechat_pay', 'original', 2), row(159, 'alipay', 'original', 1)],
       expected: [{ at: 159, channel: 'alipay' }] },
     { rows: [first, row(159, 'wechat_pay', 'invalid-later', 0, 1)], expected: [{ at: 155, channel: 'wechat_pay' }] },
+    { rows: [first, row(155, 'wechat_pay', 'invalid-tie', 0, 1)], expected: [{ at: 155, channel: 'wechat_pay' }] },
   ]) await t.test(JSON.stringify(scenario.expected), t => {
     const observer = setup(t).open();
     try {
@@ -263,16 +266,19 @@ test('a recovery batch dispute survives later reads and a ledger reopen', async 
   });
 });
 
-test('closure and historical diagnoses use all observed terminal signatures', async t => {
+test('closure and historical diagnoses reconcile observed batches across SQLite reopen', async t => {
   const scope = 'managed:local_product_order:native_case_refunds';
   const entry = (at: number, body: Record<string, unknown>) => ({ __time__: String(at), content: JSON.stringify({ scope, ...body }) });
   const terminal = (at: number, run_id: string, outcome: 'completed' | 'degraded') => entry(at, {
     event: 'merchant_refund_recovery', run_id, outcome, query_errors: Number(outcome === 'degraded'), deferred: 0,
   });
-  const snapshot = (at: number, terminals: ReturnType<typeof terminal>[], from = 0) => readEvidence(response([
-    ...channels.map(channel => entry(at, { event: 'merchant_refund_backlog', run_id: 'backlog-' + at,
-      channel, outcome: 'completed', pending: 0, queryable: 0, missing_channel_identity: 0, oldest_age_seconds: 0 })),
-    ...terminals,
+  const backlog = (at: number, channel: string, run_id = 'backlog-' + at, pending = 0) => entry(at, {
+    event: 'merchant_refund_backlog', run_id, channel, outcome: 'completed', pending, queryable: pending,
+    missing_channel_identity: 0, oldest_age_seconds: pending ? 1800 : 0,
+  });
+  const snapshot = (at: number, additionalRows: ReturnType<typeof entry>[], from = 0) => readEvidence(response([
+    ...channels.map(channel => backlog(at, channel)),
+    ...additionalRows,
   ]), { from, through: 1070 });
   const cases = [
     { name: 'malformed primary backlog does not erase earlier valid terminal evidence', malformedInitial: true,
@@ -282,6 +288,18 @@ test('closure and historical diagnoses use all observed terminal signatures', as
       first: [terminal(1021, 'a', 'completed')],
       last: [terminal(1022, 'a', 'degraded'), terminal(1059, 'b', 'completed')],
       states: ['unavailable', 'healthy'] },
+    { name: 'an aged backlog row disqualifies an earlier healthy channel in the same batch',
+      first: [terminal(1021, 'a', 'completed')],
+      last: [backlog(1057, 'wechat_pay', 'backlog-1020', 1), terminal(1059, 'b', 'completed')],
+      states: ['unavailable', 'healthy'] },
+    { name: 'a later row cannot override contradictory counters in the same backlog batch',
+      first: [terminal(1021, 'a', 'completed')],
+      last: [backlog(1057, 'wechat_pay', 'backlog-1058', 1), terminal(1059, 'b', 'completed')],
+      states: ['healthy', 'unavailable'] },
+    { name: 'a duplicate backlog row with the same counters stays eligible',
+      first: [terminal(1021, 'a', 'completed')],
+      last: [backlog(1057, 'wechat_pay', 'backlog-1058'), terminal(1059, 'b', 'completed')],
+      states: ['healthy', 'healthy'], resolved: true },
     { name: 'previous non-selected terminal disqualifies a contradictory final result',
       first: [terminal(1021, 'a', 'degraded'), terminal(1022, 'b', 'completed')],
       last: [terminal(1059, 'a', 'completed')],
@@ -476,7 +494,10 @@ test('conflicting samples at the same time are unavailable regardless of result 
   const alipay = row('alipay');
   assert.equal(readEvidence(response([healthy, healthy, alipay])).backlog.length, 2);
   for (const data of [[healthy, conflicting, alipay], [alipay, conflicting, healthy]]) {
-    assert.deepEqual(readEvidence(response(data)), { backlog: [], diagnosticBacklog: [], unavailable: 'invalid-or-incomplete-source' });
+    const evidence = readEvidence(response(data));
+    assert.deepEqual(evidence.backlog, []);
+    assert.deepEqual(evidence.diagnosticBacklog, []);
+    assert.equal(evidence.unavailable, 'invalid-or-incomplete-source');
   }
 });
 
@@ -895,6 +916,7 @@ test('the final query supplements only the missing channel of the same batch wit
   })]);
   const same = backlog('wechat_pay', 1007, 'cutoff-batch');
   const inconsistent = entry(1006, { ...JSON.parse(same.content), queryable: 1 });
+  const changedOriginal = entry(1008, { ...JSON.parse(original.data[0]!.content), pending: 1, queryable: 1 });
   const other = backlog('wechat_pay', 1009, 'another-batch');
   const unboundFailure = entry(1008, { event: 'merchant_refund_backlog', outcome: 'failed' });
   const conflictingRecovery = entry(1001, {
@@ -922,6 +944,7 @@ test('the final query supplements only the missing channel of the same batch wit
     { name: 'unrelated batch alone', status: 'not-found', extra: response([other]) },
     { name: 'incomplete source', status: 'unavailable', extra: response([same], 'Incomplete') },
     { name: 'a newer row cannot conceal inconsistent counters', status: 'unavailable', extra: response([inconsistent, same]) },
+    { name: 'a companion contradiction prevents displaying the batch as matched', status: 'unavailable', extra: response([same, changedOriginal]) },
     { name: 'unidentifiable backlog failure', status: 'unavailable', extra: response([same, unboundFailure]) },
     { name: 'out-of-window record', status: 'unavailable', extra: response([backlog('wechat_pay', 1019, 'cutoff-batch')]) },
     { name: 'maintenance', status: undefined, extra: response([same]) },

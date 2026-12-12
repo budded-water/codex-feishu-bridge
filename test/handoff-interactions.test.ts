@@ -3135,6 +3135,8 @@ test('repeated refund firings retain a dated diagnostic in the existing owner-pr
     const data = [
       row(1041, { event: 'merchant_refund_backlog', run_id: 'private-backlog', channel: 'wechat_pay',
         outcome: 'completed', pending: 1, queryable: 1, missing_channel_identity: 0, oldest_age_seconds: 1800 }),
+      row(1041, { event: 'merchant_refund_backlog', run_id: 'invalid-sibling-backlog', channel: 'wechat_pay',
+        outcome: 'completed', pending: 0, queryable: 1, missing_channel_identity: 0, oldest_age_seconds: 0 }),
       row(1042, { event: 'merchant_refund_recovery', run_id: 'private-recovery', outcome: 'degraded',
         query_errors: 1, deferred: 0, query_errors_by_channel: { wechat_pay: { signature_error: 1 } } }),
     ];

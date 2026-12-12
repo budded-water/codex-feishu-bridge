@@ -4,8 +4,8 @@ import { isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
 import { record } from '../types.js';
 import {
-  alertStatuses, backlogHasFault, channels, freshBacklog, isSecond, mergeRecoveryBatch,
-  type BacklogSample, type Binding, type Channel, type Evaluation, type Evidence, type RecoveryBatch, type RecoverySample,
+  alertStatuses, backlogHasFault, channels, freshBacklog, isSecond, mergeBacklogBatch, mergeRecoveryBatch, validBacklog,
+  type BacklogBatches, type BacklogSample, type Binding, type Evaluation, type Evidence, type RecoveryBatch, type RecoverySample,
 } from './observer.js';
 
 const exec = promisify(execFile);
@@ -126,9 +126,9 @@ export function readEvidence(value: unknown, window?: EvidenceWindow): Evidence 
         if (!oneOf(entry.channel, channels) || entry.outcome !== 'completed' || !name(entry.run_id)) {
           throw new Error('Unexpected refund backlog observation');
         }
-        const sample = { run: entry.run_id, channel: entry.channel, at, pending: second(entry.pending),
+        const sample = { run: fingerprint(entry.run_id), channel: entry.channel, at, pending: second(entry.pending),
           queryable: second(entry.queryable), missing: second(entry.missing_channel_identity), oldestSeconds: second(entry.oldest_age_seconds) };
-        if (supplement && !freshBacklog(sample, supplement.through, supplement.from, supplement.through)) {
+        if (supplement ? !freshBacklog(sample, supplement.through, supplement.from, supplement.through) : !validBacklog(sample)) {
           invalidRead = true;
           continue;
         }
@@ -146,21 +146,13 @@ export function readEvidence(value: unknown, window?: EvidenceWindow): Evidence 
     }
   }
   const recent = backlog.reduce<typeof backlog[number] | undefined>((latest, value) => !latest || value.at > latest.at ? value : latest, undefined);
-  const accepted = new Map<Channel, BacklogSample>();
-  const conflicts = new Set<Channel>();
-  const tiedBacklog = recent && backlog.some(sample => sample.at === recent.at && sample.run !== recent.run);
-  if (recent && !tiedBacklog && recent.at > failedBacklogAt) {
-    for (const { run, ...sample } of backlog) {
-      if (run !== recent.run || sample.at <= failedBacklogAt) continue;
-      const prior = accepted.get(sample.channel);
-      if (!prior || sample.at > prior.at) {
-        accepted.set(sample.channel, sample);
-        conflicts.delete(sample.channel);
-      } else if (sample.at === prior.at && JSON.stringify(sample) !== JSON.stringify(prior)) {
-        conflicts.add(sample.channel);
-      }
-    }
+  const backlogBatches: BacklogBatches = {};
+  for (const { run, ...sample } of backlog) {
+    const batch = backlogBatches[run] ??= {};
+    batch[sample.channel] = mergeBacklogBatch(batch[sample.channel], sample);
   }
+  const tiedBacklog = recent && backlog.some(sample => sample.at === recent.at && sample.run !== recent.run);
+  const selected = recent ? Object.values(backlogBatches[recent.run] ?? {}).filter(sample => sample.at > failedBacklogAt) : [];
   const latestTerminalAt = Math.max(-1, ...terminal.map(sample => sample.at));
   const recentTerminal = terminal.filter(sample => sample.at === latestTerminalAt);
   const terminalSample = recentTerminal[0];
@@ -169,21 +161,19 @@ export function readEvidence(value: unknown, window?: EvidenceWindow): Evidence 
     const key = fingerprint(run);
     recoveryBatches[key] = mergeRecoveryBatch(recoveryBatches[key], sample);
   }
-  const invalidBacklog = invalidRead || tiedBacklog || conflicts.size > 0;
+  const invalidBacklog = invalidRead || tiedBacklog || selected.some(sample => sample.disputed);
   const batch: Evidence = invalidBacklog
     ? { backlog: [], unavailable: 'invalid-or-incomplete-source' }
-    : { backlog: [...accepted.values()], ...(recent && accepted.size > 0 && { backlogRun: fingerprint(recent.run) }) };
+    : { backlog: selected, ...(recent && selected.length > 0 && { backlogRun: recent.run }) };
+  batch.backlogBatches = backlogBatches;
   if (!supplement) {
-    const diagnosticBacklog: BacklogSample[] = [];
+    const diagnosticBacklog: typeof backlog = [];
     for (const channel of channels) {
       const rows = backlog.filter(sample => sample.channel === channel && sample.at > failedBacklogAt);
-      const latest = rows.filter(row => freshBacklog(row, row.at, row.at, row.at + 1))
-        .reduce<typeof backlog[number] | undefined>((prior, row) => !prior || row.at > prior.at ? row : prior, undefined);
-      if (!latest || rows.some(row => (row.at === latest.at || row.run === latest.run) &&
-        (row.run !== latest.run || row.pending !== latest.pending || row.queryable !== latest.queryable ||
-          row.missing !== latest.missing || row.oldestSeconds !== latest.oldestSeconds))) continue;
-      const { run: _run, ...sample } = latest;
-      if (backlogHasFault(sample)) diagnosticBacklog.push(sample);
+      const latest = rows.reduce<typeof backlog[number] | undefined>((prior, row) => !prior || row.at > prior.at ? row : prior, undefined);
+      if (!latest || backlogBatches[latest.run]?.[channel]?.disputed ||
+        rows.some(row => row.at === latest.at && row.run !== latest.run)) continue;
+      if (backlogHasFault(latest)) diagnosticBacklog.push(latest);
     }
     batch.diagnosticBacklog = diagnosticBacklog;
   }
