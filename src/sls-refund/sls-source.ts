@@ -98,45 +98,50 @@ export function readEvidence(value: unknown, window?: EvidenceWindow): Evidence 
   let unavailableSupplement = false;
   const terminal: ({ run: string } & RecoverySample)[] = [];
   for (const row of completeRows(value)) {
-    const at = second(row.__time__);
-    if (window && (at < window.from || at >= window.through)) {
-      if (supplement) return { backlog: [], unavailable: 'invalid-or-incomplete-source' };
-      continue;
+    try {
+      const at = second(row.__time__);
+      if (window && (at < window.from || at >= window.through)) {
+        if (supplement) throw new Error('Out-of-window refund supplement');
+        continue;
+      }
+      if (typeof row.content !== 'string') throw new Error('Missing refund observation content');
+      const body = row.content.replace(/^\S+ (?:stdout|stderr) F /, '').trim();
+      let entry: Record<string, unknown>;
+      try { entry = record(JSON.parse(body)); }
+      catch { throw new Error('Malformed refund observation'); }
+      if (entry.scope !== refundScope) throw new Error('Unexpected refund observation scope');
+      if (entry.event === 'merchant_refund_backlog') {
+        if (supplement) {
+          if (!name(entry.run_id)) { unavailableSupplement = true; continue; }
+          if (fingerprint(entry.run_id) !== supplement.run) continue;
+        }
+        if (entry.outcome === 'failed') {
+          if (supplement) { unavailableSupplement = true; continue; }
+          failedBacklogAt = Math.max(at, failedBacklogAt);
+          continue;
+        }
+        if (!oneOf(entry.channel, channels) || entry.outcome !== 'completed' || !name(entry.run_id)) {
+          throw new Error('Unexpected refund backlog observation');
+        }
+        const sample = { run: entry.run_id, channel: entry.channel, at, pending: second(entry.pending),
+          queryable: second(entry.queryable), missing: second(entry.missing_channel_identity), oldestSeconds: second(entry.oldest_age_seconds) };
+        if (supplement && !freshBacklog(sample, supplement.through, supplement.from, supplement.through)) {
+          unavailableSupplement = true;
+          continue;
+        }
+        backlog.push(sample);
+      } else if (entry.event === 'merchant_refund_recovery') {
+        if (entry.outcome === 'started') continue;
+        if (!oneOf(entry.outcome, recoveryOutcomes) || !name(entry.run_id)) throw new Error('Unexpected refund recovery outcome');
+        const queryErrors = second(entry.query_errors);
+        const queryErrorsByChannel = readChannelErrors(entry.query_errors_by_channel, queryErrors);
+        terminal.push({ run: entry.run_id, at, outcome: entry.outcome, queryErrors, deferred: second(entry.deferred),
+          ...(queryErrorsByChannel && { queryErrorsByChannel }) });
+      } else throw new Error('Unexpected refund observation event');
+    } catch (error) {
+      if (!supplement) throw error;
+      unavailableSupplement = true;
     }
-    if (typeof row.content !== 'string') throw new Error('Missing refund observation content');
-    const body = row.content.replace(/^\S+ (?:stdout|stderr) F /, '').trim();
-    let entry: Record<string, unknown>;
-    try { entry = record(JSON.parse(body)); }
-    catch { throw new Error('Malformed refund observation'); }
-    if (entry.scope !== refundScope) throw new Error('Unexpected refund observation scope');
-    if (entry.event === 'merchant_refund_backlog') {
-      if (supplement) {
-        if (!name(entry.run_id)) { unavailableSupplement = true; continue; }
-        if (fingerprint(entry.run_id) !== supplement.run) continue;
-      }
-      if (entry.outcome === 'failed') {
-        if (supplement) { unavailableSupplement = true; continue; }
-        failedBacklogAt = Math.max(at, failedBacklogAt);
-        continue;
-      }
-      if (!oneOf(entry.channel, channels) || entry.outcome !== 'completed' || !name(entry.run_id)) {
-        throw new Error('Unexpected refund backlog observation');
-      }
-      const sample = { run: entry.run_id, channel: entry.channel, at, pending: second(entry.pending),
-        queryable: second(entry.queryable), missing: second(entry.missing_channel_identity), oldestSeconds: second(entry.oldest_age_seconds) };
-      if (supplement && !freshBacklog(sample, supplement.through, supplement.from, supplement.through)) {
-        unavailableSupplement = true;
-        continue;
-      }
-      backlog.push(sample);
-    } else if (entry.event === 'merchant_refund_recovery') {
-      if (entry.outcome === 'started') continue;
-      if (!oneOf(entry.outcome, recoveryOutcomes) || !name(entry.run_id)) throw new Error('Unexpected refund recovery outcome');
-      const queryErrors = second(entry.query_errors);
-      const queryErrorsByChannel = readChannelErrors(entry.query_errors_by_channel, queryErrors);
-      terminal.push({ run: entry.run_id, at, outcome: entry.outcome, queryErrors, deferred: second(entry.deferred),
-        ...(queryErrorsByChannel && { queryErrorsByChannel }) });
-    } else throw new Error('Unexpected refund observation event');
   }
   const recent = backlog.reduce<typeof backlog[number] | undefined>((latest, value) => !latest || value.at > latest.at ? value : latest, undefined);
   const accepted = new Map<Channel, BacklogSample>();
