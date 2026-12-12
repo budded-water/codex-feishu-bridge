@@ -139,7 +139,7 @@ export function readEvidence(value: unknown, window?: EvidenceWindow): Evidence 
         if (!oneOf(entry.outcome, recoveryOutcomes) || !name(entry.run_id)) throw new Error('Unexpected refund recovery outcome');
         const queryErrors = second(entry.query_errors);
         const queryErrorsByChannel = readChannelErrors(entry.query_errors_by_channel, queryErrors);
-        terminal.push({ run: entry.run_id, at, outcome: entry.outcome, queryErrors, deferred: second(entry.deferred),
+        terminal.push({ run: fingerprint(entry.run_id), at, outcome: entry.outcome, queryErrors, deferred: second(entry.deferred),
           ...(queryErrorsByChannel && { queryErrorsByChannel }) });
       } else throw new Error('Unexpected refund observation event');
     } catch {
@@ -154,6 +154,10 @@ export function readEvidence(value: unknown, window?: EvidenceWindow): Evidence 
     const batch = backlogBatches[run] ??= {};
     batch[sample.channel] = mergeBacklogBatch(batch[sample.channel], sample);
   }
+  for (const { run, ...sample } of backlog) {
+    const batch = backlogBatches[run]?.[sample.channel];
+    if (batch?.disputed) (batch.conflictingSamples ??= []).push(sample);
+  }
   const tiedBacklog = recent && target.some(sample => sample.at === recent.at && sample.run !== recent.run);
   const selected = recent ? Object.values(backlogBatches[recent.run] ?? {}).filter(sample => sample.at > failedBacklogAt) : [];
   const latestTerminalAt = Math.max(-1, ...terminal.map(sample => sample.at));
@@ -161,8 +165,11 @@ export function readEvidence(value: unknown, window?: EvidenceWindow): Evidence 
   const terminalSample = recentTerminal[0];
   const recoveryBatches: Record<string, RecoveryBatch> = {};
   for (const { run, ...sample } of terminal) {
-    const key = fingerprint(run);
-    recoveryBatches[key] = mergeRecoveryBatch(recoveryBatches[key], sample);
+    recoveryBatches[run] = mergeRecoveryBatch(recoveryBatches[run], sample);
+  }
+  for (const { run, ...sample } of terminal) {
+    const batch = recoveryBatches[run];
+    if (batch?.disputed) (batch.conflictingSamples ??= []).push(sample);
   }
   const invalidBacklog = invalidBacklogRead || tiedBacklog || selected.some(sample => sample.disputed);
   const batch: Evidence = invalidBacklog
@@ -173,7 +180,7 @@ export function readEvidence(value: unknown, window?: EvidenceWindow): Evidence 
   if (!terminalSample) return batch;
   batch.recoveryBatches = recoveryBatches;
   if (supplement) return batch;
-  const recoveryRun = fingerprint(terminalSample.run);
+  const recoveryRun = terminalSample.run;
   const { disputed, ...outcome } = recoveryBatches[recoveryRun]!;
   if (disputed || recentTerminal.some(sample => sample.run !== terminalSample.run)) {
     return { ...batch, unavailable: 'invalid-or-incomplete-source' };

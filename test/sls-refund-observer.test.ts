@@ -258,6 +258,34 @@ test('different terminal batches in the same second cannot arbitrarily supply th
   }
 });
 
+test('all conflicting sanitized samples from one read survive SQLite reopen', t => {
+  const entry = (at: number, body: Record<string, unknown>) => ({ __time__: String(at),
+    content: JSON.stringify({ scope: 'managed:local_product_order:native_case_refunds', run_id: 'private-dispute-id', ...body }) });
+  const backlog = (pending: number) => entry(151, { event: 'merchant_refund_backlog', channel: 'wechat_pay',
+    outcome: 'completed', pending, queryable: pending, missing_channel_identity: 0, oldest_age_seconds: pending ? 1800 : 0 });
+  const terminal = (at: number, outcome: string, query_errors: number) =>
+    entry(at, { event: 'merchant_refund_recovery', outcome, query_errors, deferred: 0 });
+  const rows = [backlog(1), terminal(151, 'degraded', 1), backlog(0), terminal(152, 'completed', 0)];
+  for (const data of [rows, [...rows].reverse()]) {
+    const { open } = setup(t);
+    const observer = open();
+    try {
+      observer.acceptWindow(100, 160, [{ id: 'fire', at: 150, status: 'firing' }], 160);
+      assert.ok(observer.observe(observer.nextSample(160)!, 160, readEvidence(response(data), { from: 100, through: 160 })));
+    } finally { observer.close(); }
+    const reopened = open();
+    try {
+      const sample = reopened.report().incident?.observations[0];
+      assert.equal(sample?.state, 'unavailable');
+      assert.equal(sample?.diagnosis, undefined);
+      assert.deepEqual(sample?.disputedEvidence?.backlog.map(row => [row.at, row.pending]).sort(), [[151, 0], [151, 1]]);
+      assert.deepEqual(sample?.disputedEvidence?.recovery.map(row => [row.at, row.outcome, row.queryErrors]).sort(),
+        [[151, 'degraded', 1], [152, 'completed', 0]]);
+      assert.doesNotMatch(JSON.stringify(sample), /private-dispute-id/);
+    } finally { reopened.close(); }
+  }
+});
+
 test('a recovery batch dispute survives later reads and a ledger reopen', async t => {
   const row = (at: number, outcome: 'completed' | 'degraded', run_id = 'disputed-batch') => ({
     __time__: String(at),

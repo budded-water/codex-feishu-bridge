@@ -8,13 +8,13 @@ export const alertStatuses = ['inactive', 'firing', 'error', 'paused', 'pending'
 export type Evaluation = { id: string; at: number; status: typeof alertStatuses[number] };
 export type Binding = { mode: 'replay' | 'live'; region: string; project: string; rule: string; start: number };
 export type BacklogSample = { channel: Channel; at: number; pending: number; queryable: number; missing: number; oldestSeconds: number };
-export type BacklogBatch = BacklogSample & { disputed?: true };
+export type BacklogBatch = BacklogSample & { disputed?: true; conflictingSamples?: BacklogSample[] };
 export type BacklogBatches = Record<string, Partial<Record<Channel, BacklogBatch>>>;
 export type BacklogSupplement = { channel: Channel; through: number } & (
   { status: 'matched'; row: BacklogSample } | { status: 'not-found' | 'unavailable' });
 export type RecoverySample = { at: number; outcome: 'completed' | 'degraded' | 'failed' | 'timeout' | 'overlap_skipped'; queryErrors: number; deferred: number;
   queryErrorsByChannel?: Partial<Record<Channel, number>> };
-export type RecoveryBatch = RecoverySample & { disputed?: true };
+export type RecoveryBatch = RecoverySample & { disputed?: true; conflictingSamples?: RecoverySample[] };
 export type Evidence = { backlog: BacklogSample[]; recovery?: RecoverySample; backlogRun?: string; recoveryRun?: string;
   unavailable?: 'source-query-failed' | 'invalid-or-incomplete-source'; backlogSupplement?: BacklogSupplement;
   backlogBatches?: BacklogBatches; recoveryBatches?: Record<string, RecoveryBatch>;
@@ -533,9 +533,11 @@ export class RefundObserver {
         .filter(sample => !diagnosis?.backlog.some(current => JSON.stringify(current) === JSON.stringify(sample)));
       const disputedBacklogSamples = [row.evidence.backlogBatches ?? {}, row.evidence.supplementBacklogBatches ?? {}]
         .flatMap(records => Object.entries(records).flatMap(([run, batch]) =>
-          Object.values(batch).filter(sample => history.backlog[run]?.[sample.channel]?.disputed)));
+          Object.values(batch).flatMap(sample => history.backlog[run]?.[sample.channel]?.disputed
+            ? sample.conflictingSamples ?? [sample] : [])));
       const disputedRecoverySamples = [row.evidence.recoveryBatches ?? {}, row.evidence.supplementRecoveryBatches ?? {}]
-        .flatMap(records => Object.entries(records).filter(([run]) => history.recovery[run]?.disputed).map(([, sample]) => sample));
+        .flatMap(records => Object.entries(records).flatMap(([run, sample]) => history.recovery[run]?.disputed
+          ? sample.conflictingSamples ?? [sample] : []));
       const disputedEvidence = disputedBacklogSamples.length || disputedRecoverySamples.length
         ? { backlog: disputedBacklogSamples, recovery: disputedRecoverySamples } : undefined;
       const originalBacklogSupplement = row.evidence.backlogSupplement?.status === 'matched' && backlogSupplement?.status !== 'matched'

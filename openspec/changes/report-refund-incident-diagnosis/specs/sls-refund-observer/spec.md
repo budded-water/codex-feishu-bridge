@@ -33,7 +33,7 @@ The observer SHALL report verified fault evidence from the current incident even
 - **WHEN** one recovery batch has conflicting terminal outcomes or one backlog batch has conflicting counts for the same channel in an observed window or across retained observations of the incident
 - **THEN** the observer SHALL exclude the disputed terminal or channel from diagnosis and exclude the batch from closure
 - **AND** a restart SHALL preserve the dispute for the remaining incident observations
-- **AND** the historical report SHALL retain the original sanitized sample and its later qualification outcome
+- **AND** the historical report SHALL retain the original sanitized conflicting samples and their timestamps, including conflicts from a single read
 
 #### Scenario: Closure follows a legacy observation
 
